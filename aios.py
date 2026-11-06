@@ -51,31 +51,31 @@ LLAMA_REPO = "ggml-org/llama.cpp"
 # always fetches the real file list from Hugging Face before recommending.
 # ---------------------------------------------------------------------------
 CATALOG = [
-    {"id": "qwen3.8-27b", "name": "Qwen3.8-27B", "repo": "unsloth/Qwen3.8-27B-GGUF",
+    {"id": "qwen3.8-27b", "sizes": {"q4": 16.5, "q5": 19.5, "q6": 22.5, "q8": 29.0}, "name": "Qwen3.8-27B", "repo": "unsloth/Qwen3.8-27B-GGUF",
      "params_b": 27, "arch": "hybrid (48 DeltaNet + 16 attention)", "kv_kb_per_token": 64,
      "max_ctx": 262144, "mtp": True, "vision": True,
      "blurb": "Alibaba's dense 27B with a built-in MTP draft head. Best all-rounder for two 16 GB cards."},
-    {"id": "gpt-oss-20b", "name": "gpt-oss-20b", "repo": "unsloth/gpt-oss-20b-GGUF",
+    {"id": "gpt-oss-20b", "sizes": {"q4": 12.1, "q8": 12.1}, "name": "gpt-oss-20b", "repo": "unsloth/gpt-oss-20b-GGUF",
      "params_b": 21, "arch": "MoE (3.6B active)", "kv_kb_per_token": 24,
      "max_ctx": 131072, "mtp": False, "vision": False,
      "blurb": "OpenAI's open-weight MoE. Very fast on a single 16 GB card; ships MXFP4."},
-    {"id": "gpt-oss-120b", "name": "gpt-oss-120b", "repo": "unsloth/gpt-oss-120b-GGUF",
+    {"id": "gpt-oss-120b", "sizes": {"q4": 61.0, "q8": 61.0}, "name": "gpt-oss-120b", "repo": "unsloth/gpt-oss-120b-GGUF",
      "params_b": 117, "arch": "MoE (5.1B active)", "kv_kb_per_token": 36,
      "max_ctx": 131072, "mtp": False, "vision": False,
      "blurb": "Big MoE; ~60 GB weights. Needs CPU offload of experts on this box (slow) - included for reference."},
-    {"id": "gemma-3-27b", "name": "Gemma 3 27B IT", "repo": "unsloth/gemma-3-27b-it-GGUF",
+    {"id": "gemma-3-27b", "sizes": {"q4": 16.6, "q5": 19.3, "q6": 22.2, "q8": 28.7}, "name": "Gemma 3 27B IT", "repo": "unsloth/gemma-3-27b-it-GGUF",
      "params_b": 27, "arch": "dense", "kv_kb_per_token": 160,
      "max_ctx": 131072, "mtp": False, "vision": True,
      "blurb": "Google's 27B instruct model with vision. Heavier KV cache than Qwen3.8."},
-    {"id": "qwen3.6-35b-a3b", "name": "Qwen3.6-35B-A3B", "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+    {"id": "qwen3.6-35b-a3b", "sizes": {"q4": 22.4, "q5": 26.6, "q6": 31.8, "q8": 36.9}, "name": "Qwen3.6-35B-A3B", "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
      "params_b": 35, "arch": "MoE hybrid (3B active; Gated DeltaNet + gated attention, 256 experts)", "kv_kb_per_token": 20,
      "max_ctx": 262144, "mtp": False, "vision": True, "draft_repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
      "blurb": "Fast hybrid MoE with a tiny KV cache. UD-Q4_K_XL ~22 GB fits on two 16 GB cards; MTP draft head ships as a separate GGUF."},
-    {"id": "qwen3.8-flash-next", "name": "Qwen3.8-Flash-Next", "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
+    {"id": "qwen3.8-flash-next", "sizes": {"q2": 78.9, "q3": 90.0, "q4": 111.0, "q5": 158.0, "q6": 169.0, "q8": 192.0}, "name": "Qwen3.8-Flash-Next", "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
      "params_b": 177, "arch": "MoE hybrid (125B LM + 51B n-gram embedding, 6B active; Gated DeltaNet + sparse attention, 512 experts)", "kv_kb_per_token": 24,
      "max_ctx": 262144, "mtp": False, "vision": True, "draft_repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
      "blurb": "Experimental 125B/6B-active MoE. UD-Q4_K_XL is 111 GB: needs experts in system RAM (--n-cpu-moe) on any consumer GPU box; MTP draft is a separate GGUF in the same repo."},
-    {"id": "qwen3-coder-30b-a3b", "name": "Qwen3-Coder-30B-A3B", "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+    {"id": "qwen3-coder-30b-a3b", "sizes": {"q4": 18.6, "q5": 21.7, "q6": 25.1, "q8": 32.5}, "name": "Qwen3-Coder-30B-A3B", "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
      "params_b": 30, "arch": "MoE (3.3B active)", "kv_kb_per_token": 96,
      "max_ctx": 262144, "mtp": False, "vision": False,
      "blurb": "Coding-focused MoE; extremely fast decode, weights ~18 GB at Q4."},
@@ -571,68 +571,82 @@ def recommend(hw, entry, quants, ctx=65536, kv="q8_0", priority="speed"):
             "priority": priority, "fits": [q["tag"] for q in by_quality], "offload": offload}
 
 
-# bytes per weight for the quant tiers the catalog recommends from (GGUF typical, incl. overhead)
-QUANT_TIERS = [("Q8_0", 1.07), ("Q6_K", 0.83), ("Q5_K_M", 0.72), ("UD-Q4_K_XL", 0.63), ("Q4_K_M", 0.60), ("IQ4_XS", 0.54),
-               ("UD-Q3_K_XL", 0.50), ("IQ3_XXS", 0.41), ("UD-Q2_K_XL", 0.36)]
+TIER_BITS = {"q2": 2.6, "q3": 3.5, "q4": 4.7, "q5": 5.7, "q6": 6.6, "q8": 8.5}
 
 
-def recommend_models(hw, ctx=32768, kv="q8_0", priority="speed"):
-    """Rank the catalog for THIS machine: which quant tier fits, on how many of the detected cards, or only with MoE
-    experts in RAM. Sizes are estimated from params_b (the quant table uses real file sizes once a repo is opened)."""
+def model_fit(hw, entry, ctx=32768, kv="q8_0", priority="speed"):
+    """Hardware verdict for a catalog model on THIS machine: which quant tier to pick, how it would run
+    (single card / split over N cards / experts in RAM), or why it does not fit."""
     use = hw.get("compute_gpus") or []
-    ncards = len(use)
-    per_card = min([g["vram_gb"] for g in use] or [0])
+    ngpu = len(use)
     vram = hw.get("vram_total_gb") or 0
+    per_card = min([g["vram_gb"] for g in use] or [0])
     ram = (hw.get("ram") or {}).get("total_gb") or 0
     be = hw.get("backend")
+    moe = "moe" in (entry.get("arch") or "").lower()
+    kvf = {"f16": 1.0, "q8_0": 0.5, "q4_0": 0.25}.get(kv, 0.5)
+    kv_gb = entry["kv_kb_per_token"] * ctx * kvf / (1024 ** 2)
+    sizes = entry.get("sizes") or {t: entry["params_b"] * b / 8 * 1.08 for t, b in TIER_BITS.items() if t in ("q4", "q5", "q6", "q8")}
     factor = 0.90 if be == "sycl" else 0.94
-    kv_factor = {"f16": 1.0, "q8_0": 0.5, "q4_0": 0.25}.get(kv, 0.5)
-    out = []
-    for c in CATALOG:
-        moe = "moe" in (c.get("arch") or "").lower()
-        kv_gb = c["kv_kb_per_token"] * ctx * kv_factor / (1024 ** 2)
-        verdict = None
-        for tag, bpw in QUANT_TIERS:
-            size = c["params_b"] * bpw
-            if priority == "speed" and tag in ("Q8_0", "Q6_K", "Q5_K_M") and c["params_b"] * 0.63 + kv_gb + 1.2 <= vram * factor:
-                continue   # speed priority: prefer the 4-bit tier when it fits
-            # fewest cards that hold it (layer split): buffers 1.2 GB per card
-            for n in range(1, ncards + 1):
-                if size + kv_gb + 1.2 * n <= per_card * n * factor:
-                    verdict = {"tag": tag, "size_gb": round(size, 1), "cards": n, "mode": "single card" if n == 1 else f"layer split over {n} of {ncards}",
-                               "fit": "fits", "rank": 0 if n == 1 else 1}
-                    break
-            if verdict:
+    tiers = sorted(sizes.items(), key=lambda kv_: kv_[1])          # small -> large
+    pref = ["q4", "q5", "q6", "q8", "q3", "q2"] if priority == "speed" else ["q8", "q6", "q5", "q4", "q3", "q2"]
+
+    def plan(size):
+        """How this many GB would run on the cards: (mode, cards) or None."""
+        if ngpu == 0:
+            return ("cpu", 0) if size <= ram * 0.7 else None
+        need_total = size + kv_gb + 1.2
+        if need_total <= per_card * factor:
+            return ("single", 1)
+        for n in range(2, ngpu + 1):
+            if need_total + 1.2 * (n - 1) <= per_card * n * factor:
+                return ("split", n)
+        return None
+
+    options = []
+    for tier, size in tiers:
+        pl = plan(size)
+        if pl:
+            options.append({"tier": tier, "size_gb": round(size, 1), "mode": pl[0], "cards": pl[1]})
+        elif moe and ngpu and size + kv_gb <= vram * factor + ram * 0.6:
+            options.append({"tier": tier, "size_gb": round(size, 1), "mode": "offload", "cards": ngpu,
+                            "cpu_gb": round(size + kv_gb + 1.2 * ngpu - vram * factor, 1)})
+    gpu_opts = [o for o in options if o["mode"] in ("single", "split")]
+    pick = None
+    for t in pref:
+        pick = next((o for o in gpu_opts if o["tier"] == t), None)
+        if pick:
+            break
+    if not pick and options:
+        for t in pref:
+            pick = next((o for o in options if o["tier"] == t), None)
+            if pick:
                 break
-        if moe and ncards and (not verdict or quant_bits(verdict["tag"]) < 4):
-            # MoE: a 4-bit tier with experts in RAM beats a 2/3-bit tier squeezed onto the cards
-            gpu_verdict = verdict
-            verdict = None
-            for tag, bpw in QUANT_TIERS:
-                if priority == "speed" and quant_bits(tag) > 4:
-                    continue   # experts stream from RAM: smaller tiers are faster, 4-bit is the quality floor worth paying for
-                size = c["params_b"] * bpw
-                in_ram = size + kv_gb + 1.2 * ncards - vram * factor
-                if in_ram <= ram * 0.6:
-                    verdict = {"tag": tag, "size_gb": round(size, 1), "cards": ncards, "mode": f"experts in RAM (~{max(1, int(in_ram))} GB, --n-cpu-moe)",
-                               "fit": "offload", "rank": 2}
-                    break
-            if gpu_verdict and (not verdict or quant_bits(verdict["tag"]) <= quant_bits(gpu_verdict["tag"])):
-                verdict = gpu_verdict
-        if not verdict:
-            size = c["params_b"] * QUANT_TIERS[-1][1]
-            verdict = {"tag": None, "size_gb": round(size, 1), "cards": 0, "mode": "does not fit this machine", "fit": "none", "rank": 3}
-        # order: fits > experts-in-RAM > too big; speed priority keeps models that leave cards free ahead of ones that
-        # need (nearly) every card; then the most capable model first, MoE ahead of dense at equal size for speed
-        frac = verdict["cards"] / ncards if ncards else 1
-        verdict["sort"] = ({"fits": 0, "offload": 1, "none": 2}[verdict["fit"]],
-                           1 if (priority == "speed" and verdict["fit"] == "fits" and frac > 0.6 and ncards >= 3) else 0,
-                           -c["params_b"], 0 if moe else 1)
-        out.append(dict(c, verdict=verdict, moe=moe))
-    out.sort(key=lambda c: c["verdict"]["sort"])
-    if out and out[0]["verdict"]["fit"] == "fits":
-        out[0]["verdict"]["best"] = True
-    return out
+    if not pick:
+        smallest = tiers[0][1] if tiers else 0
+        return {"ok": False, "rank": 3, "verdict": f"does not fit: smallest quant is {smallest:.0f} GB, "
+                f"{vram:.0f} GB VRAM" + (f" + {ram:.0f} GB RAM for experts" if moe else " (dense models cannot offload experts)")}
+    label = {"q2": "UD-Q2_K_XL", "q3": "UD-Q3_K_XL", "q4": "UD-Q4_K_XL / Q4_K_M", "q5": "UD-Q5_K_XL", "q6": "UD-Q6_K_XL", "q8": "Q8_0"}[pick["tier"]]
+    if pick["mode"] == "single":
+        v = f"fits on one card at {label} ({pick['size_gb']} GB)"
+        if ngpu > 1 and moe:
+            v += "; the other cards stay free for a second model"
+        rank = 0
+    elif pick["mode"] == "split":
+        v = f"fits split across {pick['cards']} of {ngpu} cards at {label} ({pick['size_gb']} GB)"
+        rank = 0
+    elif pick["mode"] == "offload":
+        v = f"runs with ~{pick['cpu_gb']} GB of experts in RAM at {label} ({pick['size_gb']} GB) - slower decode"
+        rank = 2
+    else:
+        v = f"CPU only at {label} ({pick['size_gb']} GB) - slow"
+        rank = 2
+    best_q = max((o for o in gpu_opts), key=lambda o: o["size_gb"], default=None)
+    if best_q and best_q["tier"] != pick["tier"] and priority == "speed":
+        v += f"; up to {best_q['tier'].upper()} fits for quality"
+    # ordering inside a rank: MoE first (few active params = fastest decode), then the model that uses the cards best
+    return {"ok": True, "rank": rank, "verdict": v, "pick": pick, "options": options, "kv_gb": round(kv_gb, 1),
+            "order": (0 if moe else 1, -pick["size_gb"])}
 
 
 def model_size_gb(model_path):
@@ -1550,41 +1564,6 @@ class Server:
 SERVER = Server()
 
 
-def lan_addresses():
-    """IPv4 addresses of this machine (per interface), hostname first. Best effort, no third-party modules."""
-    addrs = []
-    try:
-        host = socket.gethostname()
-        for info in socket.getaddrinfo(host, None, socket.AF_INET):
-            ip = info[4][0]
-            if not ip.startswith("127.") and ip not in addrs:
-                addrs.append(ip)
-    except Exception:
-        pass
-    try:   # the interface that routes to the LAN/default gateway comes first
-        sck = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sck.connect(("10.255.255.255", 1))
-        ip = sck.getsockname()[0]; sck.close()
-        if not ip.startswith("127.") and ip in addrs:
-            addrs.remove(ip)
-        if not ip.startswith("127."):
-            addrs.insert(0, ip)
-    except Exception:
-        pass
-    return {"hostname": socket.gethostname(), "ips": addrs}
-
-
-def firewall_allow(port, name):
-    """Windows: open an inbound TCP port (prompts for elevation). Returns (ok, message)."""
-    if not IS_WIN:
-        return False, "only needed on Windows (use ufw/firewalld on Linux)"
-    rule = f"AIOS {name} {port}"
-    ps = (f"Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall','firewall','add','rule',"
-          f"'name=\"{rule}\"','dir=in','action=allow','protocol=TCP','localport={port}','profile=private,domain'")
-    rc, out, err = run(["powershell", "-NoProfile", "-Command", ps], timeout=120)
-    return rc == 0, (err or out or "rule added (if you approved the UAC prompt)")
-
-
 def free_disk_gb(path):
     try:
         return gb(shutil.disk_usage(path).free)
@@ -1690,8 +1669,14 @@ class Handler(BaseHTTPRequestHandler):
                                 "releases_url": f"https://github.com/{LLAMA_REPO}/releases"})
             elif p == "/api/catalog":
                 hw = detect_all(q.get("backend", [None])[0], gpu_selection_arg=q.get("gpus", [None])[0])
-                self.send_json({"catalog": recommend_models(hw, int(q.get("ctx", ["32768"])[0]), q.get("kv", ["q8_0"])[0], q.get("priority", ["speed"])[0]),
-                                "machine": {"vram_total_gb": hw["vram_total_gb"], "cards": len(hw.get("compute_gpus") or []), "ram_gb": hw["ram"]["total_gb"], "backend": hw["backend"]}})
+                ctx = int(q.get("ctx", ["32768"])[0]); kv = q.get("kv", ["q8_0"])[0]; prio = q.get("priority", ["speed"])[0]
+                out = []
+                for e in CATALOG:
+                    f = model_fit(hw, e, ctx, kv, prio)
+                    out.append(dict(e, fit=f))
+                out.sort(key=lambda e: (e["fit"]["rank"],) + tuple(e["fit"].get("order") or (9, 0)))
+                self.send_json({"catalog": out, "machine": {"vram_total_gb": hw["vram_total_gb"], "gpus": len(hw.get("compute_gpus") or []),
+                                                           "ram_gb": hw["ram"]["total_gb"], "backend": hw["backend"]}})
             elif p == "/api/hf/files":
                 repo = q.get("repo", [""])[0].strip().strip("/")
                 if not re.match(r"^[\w.-]+/[\w.-]+$", repo):
@@ -1733,6 +1718,15 @@ class Handler(BaseHTTPRequestHandler):
                 opts["mtp"] = opts.get("mtp", "1") == "1"
                 self.send_json({"args": server_args(hw, entry, q.get("model", ["<model>"])[0], opts),
                                 "env": server_env(hw, entry, opts)})
+            elif p == "/api/net":
+                st = SERVER.status()
+                bind = None
+                if st.get("running") and "--host" in st.get("args", []):
+                    bind = st["args"][st["args"].index("--host") + 1]
+                self.send_json({"hostname": socket.gethostname(), "ips": lan_addresses(),
+                                "aios": dict(AIOS_BIND, lan=AIOS_BIND["host"] in ("0.0.0.0", "::")),
+                                "server": {"running": st.get("running"), "port": st.get("port"), "bind": bind,
+                                           "lan": bind in ("0.0.0.0", "::"), "model": os.path.basename(st.get("model") or "")}})
             elif p == "/api/bench/results":
                 d = bench_load()
                 runs = d.get("runs", [])
@@ -1743,13 +1737,6 @@ class Handler(BaseHTTPRequestHandler):
                 light = [{k: v for k, v in r.items() if k != "prompts"} | {"prompt_count": len(r.get("prompts", [])),
                           "avg_score": r.get("avg_score")} for r in runs]
                 self.send_json({"runs": light, "prompts": bench_prompts()})
-            elif p == "/api/net":
-                st = SERVER.status()
-                self.send_json({**lan_addresses(), "aios_port": self.server.server_address[1],
-                                "aios_bind": getattr(self.server, "bind_host", "127.0.0.1"),
-                                "server_port": st["port"], "server_running": st["running"],
-                                "server_bind": (st["args"][st["args"].index("--host") + 1] if "--host" in (st["args"] or []) else None),
-                                "model": os.path.basename(st["model"]) if st.get("model") else None})
             elif p == "/api/state":
                 self.send_json(load_state())
             else:
@@ -1833,6 +1820,9 @@ class Handler(BaseHTTPRequestHandler):
                     tail = "\n".join(SERVER.lines[-6:])
                     return self.send_json({"error": f"llama-server exited immediately (code {SERVER.proc.returncode}).\n{tail}"}, 500)
                 self.send_json(SERVER.status())
+            elif p == "/api/firewall":
+                port = int(body.get("port") or SERVER.port)
+                self.send_json({"message": firewall_allow(port)})
             elif p == "/api/bench/run":
                 if any(j.kind in ("bench", "build") and j.status == "running" for j in JOBS.values()):
                     return self.send_json({"error": "a benchmark or build is already running"}, 409)
@@ -1850,9 +1840,6 @@ class Handler(BaseHTTPRequestHandler):
                                             "rubric": pr.get("rubric") or "Does the output fully and correctly satisfy the task?"})
                 bench_save(d)
                 self.send_json({"prompts": bench_prompts()})
-            elif p == "/api/net/firewall":
-                ok, msg = firewall_allow(int(body.get("port") or 8080), body.get("name") or "llama-server")
-                self.send_json({"ok": ok, "message": msg})
             elif p == "/api/server/stop":
                 SERVER.stop()
                 self.send_json(SERVER.status())
@@ -3040,13 +3027,13 @@ input[type=text]{min-width:16rem}
 .card{border:1px solid var(--line);border-radius:8px;padding:.75rem .85rem;cursor:pointer;background:var(--surface);display:flex;flex-direction:column;gap:.3rem}
 .card:hover{border-color:var(--accent)}
 .card.sel{border-color:var(--accent);background:var(--accent-soft)}
+.card.dim{opacity:.6}
+.card .fit{font-size:.78rem;font-weight:600;padding:.15rem .45rem;border-radius:4px;background:var(--surface-2);align-self:flex-start}
+.card .fit.ok{color:var(--ok);background:var(--ok-soft)}.card .fit.warn{color:var(--warn);background:var(--warn-soft)}.card .fit.crit{color:var(--crit);background:var(--crit-soft)}
 .card .t{font-weight:600}
 .card .r{font-size:.75rem;color:var(--muted);font-family:"IBM Plex Mono",monospace;overflow-wrap:anywhere}
 .card .b{font-size:.82rem;color:var(--ink-2)}
 .card .tags{display:flex;gap:.3rem;flex-wrap:wrap}
-.card .fit{font-size:.8rem;font-weight:600;padding:.2rem .5rem;border-radius:5px;background:var(--surface-2)}
-.card .fit.ok{color:var(--ok);background:var(--ok-soft)}.card .fit.warn{color:var(--warn);background:var(--warn-soft)}.card .fit.crit{color:var(--crit);background:var(--crit-soft)}
-.card.dim{opacity:.6}
 .tag{font-size:.68rem;padding:.1rem .4rem;border-radius:4px;background:var(--surface-2);color:var(--ink-2)}
 table{border-collapse:collapse;width:100%;font-size:.88rem;margin-top:.9rem}
 th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--line);vertical-align:middle}
@@ -3136,7 +3123,7 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
     <!-- 2 model -->
     <section class="panel">
       <h2><span class="n">2</span>Pick and download a model <span class="pill" id="pill-dl">idle</span></h2>
-      <div class="note" id="catalog-note" style="display:none"></div>
+      <div class="note" id="catalog-note"></div>
       <div class="models" id="catalog"></div>
       <div class="row">
         <div class="field" style="flex:1"><label>Or any Hugging Face GGUF repo<i class="info" tabindex="0" data-tip="owner/name of a Hugging Face repository containing .gguf files (e.g. unsloth/Qwen3.8-27B-GGUF). AIOS lists every quant in it with its real size and marks the ones that fit your VRAM. Set HF_TOKEN in the environment for gated repos."></i></label><input type="text" id="repo" placeholder="owner/Model-GGUF"></div>
@@ -3196,16 +3183,22 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
         <button class="btn danger" id="btn-stop" disabled>Stop</button>
       </div>
       <div class="note mono" id="s-cmd"></div>
-      <div class="endpoint" id="endpoint" hidden>
-        <div style="display:flex;gap:.8rem;align-items:center;flex-wrap:wrap"><b>Access the running model</b><span class="spacer"></span>
-          <a id="ep-ui" class="btn" target="_blank" rel="noopener">Open chat in browser</a><a id="ep-metrics" target="_blank" rel="noopener" style="font-size:.85rem">metrics</a></div>
-        <div id="lan-list" style="margin-top:.5rem;font-size:.9rem"></div>
-        <div id="lan-note" class="note" style="margin:.5rem 0 0"></div>
-        <details style="margin-top:.5rem"><summary style="cursor:pointer;font-size:.88rem">Connect a coding agent (OpenAI-compatible)</summary>
-          <div class="row" style="margin-top:.4rem"><div class="field"><label>Agent</label><select id="agent-kind"><option value="opencode">OpenCode</option><option value="claude">Claude Code (via OpenAI-compatible router)</option><option value="continue">Continue / Cline / Roo</option><option value="dsh">DeepSeek Harness (dsh)</option><option value="openwebui">Open WebUI</option><option value="env">Generic: OPENAI_BASE_URL</option></select></div>
-          <div class="field"><label>Address</label><select id="agent-addr"></select></div><button class="btn" id="agent-copy">Copy</button></div>
-          <pre id="agent-snippet" style="margin:.4rem 0 0;font-size:.78rem"></pre>
-        </details>
+      <div class="panel" id="endpoint" hidden style="margin-top:.8rem;padding:.8rem 1rem;background:var(--surface-2)">
+        <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap"><b>Access the running model</b><span class="pill" id="ep-scope"></span><span class="spacer"></span>
+          <button class="btn" data-ep="agents">Agents</button><button class="btn" data-ep="browser">Browser</button></div>
+        <div id="ep-agents" style="margin-top:.6rem">
+          <div class="note" style="margin:0 0 .4rem">OpenAI-compatible base URL for OpenCode, Open WebUI, Continue, Cline, n8n, the openai SDKs - anything that takes a base URL. No API key needed (send any string if the client insists).</div>
+          <div id="ep-urls"></div>
+          <div class="row" style="gap:.4rem;margin-top:.4rem;flex-wrap:wrap">
+            <button class="btn" data-snip="opencode">OpenCode config</button><button class="btn" data-snip="openwebui">Open WebUI</button><button class="btn" data-snip="continue">Continue / Cline / Roo</button><button class="btn" data-snip="dsh">dsh</button><button class="btn" data-snip="claude">Claude Code</button><button class="btn" data-snip="env">Generic env</button><button class="btn" data-snip="python">Python openai</button><button class="btn" data-snip="curl">curl</button>
+          </div>
+          <pre id="ep-snippet" hidden style="margin:.5rem 0 0;max-height:260px;overflow:auto;background:var(--code-bg);color:var(--code-ink);padding:.7rem .9rem;border-radius:8px;font-size:.78rem;white-space:pre-wrap"></pre>
+        </div>
+        <div id="ep-browser" hidden style="margin-top:.6rem">
+          <div class="note" style="margin:0 0 .4rem">llama-server's built-in chat page - open it from any device on the LAN, no install.</div>
+          <div id="ep-browser-urls"></div>
+        </div>
+        <div id="ep-lan-note" class="note" style="margin:.6rem 0 0"></div>
       </div>
       <div class="log" id="log-srv"></div>
       <div class="row"><div class="field" style="flex:1"><label>Test prompt<i class="info" tabindex="0" data-tip="Sends one chat completion to the running server through AIOS and shows the reply with tokens/s for generation and prompt processing."></i></label><textarea id="prompt">Explain what an MTP draft head does in two sentences.</textarea></div><button class="btn" id="btn-test">Send</button></div>
@@ -3273,63 +3266,6 @@ function stream(url,el,onDone){
   return es;
 }
 function setPill(id,text,cls){const p=$(id);p.textContent=text;p.className='pill '+(cls||'');}
-
-/* ---------- LAN access ---------- */
-let NET=null;
-async function loadNet(){
-  try{NET=await api('/api/net');}catch{return;}
-  const port=NET.server_port,lan=NET.server_bind==='0.0.0.0';
-  const addrs=lan?[...NET.ips.map(ip=>`http://${ip}:${port}`),`http://${NET.hostname}:${port}`]:[`http://127.0.0.1:${port}`];
-  $('#lan-list').innerHTML=addrs.map(a=>`<div style="display:flex;gap:.6rem;align-items:center;margin:.15rem 0"><code>${esc(a)}/v1</code><button class="btn" data-copy="${esc(a)}/v1" style="padding:.1rem .5rem;font-size:.75rem">copy</button><a href="${esc(a)}/" target="_blank" rel="noopener" style="font-size:.8rem">chat</a></div>`).join('');
-  $('#lan-list').querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{navigator.clipboard.writeText(b.dataset.copy);toast('Copied');});
-  if(lan){$('#lan-note').innerHTML=`Reachable from other machines on your network (bound to 0.0.0.0). If a client gets <i>connection refused</i>, Windows Firewall is usually blocking the port: <button class="btn" id="fw-btn" style="padding:.1rem .5rem;font-size:.75rem">Allow port ${port} inbound</button> (asks for admin).${NET.aios_bind!=='0.0.0.0'?` The AIOS page itself is local-only; start it with <code>--host 0.0.0.0</code> to reach it from the LAN too.`:''}`;
-    $('#fw-btn').onclick=async()=>{try{const r=await post('/api/net/firewall',{port,name:'llama-server'});toast(r.ok?'Firewall rule added':r.message);}catch(e){toast(e.message);}};}
-  else{$('#lan-note').innerHTML=`Bound to 127.0.0.1: only this computer can reach the model. Set <b>Bind</b> to 0.0.0.0 and restart the server to use it from agents on other machines.`;}
-  const sel=$('#agent-addr');sel.innerHTML=addrs.map(a=>`<option>${esc(a)}</option>`).join('');renderAgent();
-}
-function renderAgent(){
-  if(!NET)return;const base=$('#agent-addr').value+'/v1',model=NET.model||'local',kind=$('#agent-kind').value;let t='';
-  if(kind==='opencode')t=`// ~/.config/opencode/opencode.json  (Windows: %USERPROFILE%\\.config\\opencode\\opencode.json)
-{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "aios": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "AIOS llama-server",
-      "options": { "baseURL": "${base}", "apiKey": "none" },
-      "models": { "${model}": { "name": "${model}" } }
-    }
-  },
-  "model": "aios/${model}"
-}`;
-  else if(kind==='claude')t=`# Claude Code talks the Anthropic API, so put an OpenAI->Anthropic router in front of llama-server,
-# e.g. claude-code-router (npm i -g @musistudio/claude-code-router) with this provider:
-#   { "name": "aios", "api_base_url": "${base}/chat/completions", "api_key": "none", "models": ["${model}"] }
-# then:  ccr code
-# (Without a router, Claude Code cannot use an OpenAI-compatible endpoint.)`;
-  else if(kind==='continue')t=`# Continue (~/.continue/config.yaml) - Cline/Roo: pick "OpenAI Compatible", same Base URL / model
-models:
-  - name: ${model}
-    provider: openai
-    apiBase: ${base}
-    apiKey: none
-    model: ${model}
-    roles: [chat, edit, apply, autocomplete]`;
-  else if(kind==='dsh')t=`# dsh (DeepSeek Harness): add a custom OpenAI-compatible provider
-dsh provider add aios --type openai --base-url ${base} --api-key none --model ${model}
-dsh --provider aios`;
-  else if(kind==='openwebui')t=`# Open WebUI -> Admin Settings -> Connections -> OpenAI API
-URL:  ${base}
-Key:  none
-# models appear automatically as "${model}"`;
-  else t=`# any OpenAI SDK / tool
-set OPENAI_BASE_URL=${base}
-set OPENAI_API_KEY=none
-# model name: ${model}`;
-  $('#agent-snippet').textContent=t;
-}
-$('#agent-kind').onchange=renderAgent;$('#agent-addr').onchange=renderAgent;
-$('#agent-copy').onclick=()=>{navigator.clipboard.writeText($('#agent-snippet').textContent);toast('Copied');};
 
 /* ---------- benchmark ---------- */
 let BENCH_PROMPTS=[], BENCH_RUNS=[];
@@ -3417,7 +3353,7 @@ function selectedGpus(){const cbs=[...document.querySelectorAll('#s-gpus input[t
 function renderGpuPicker(){
   const all=HW.all_compute_gpus||HW.compute_gpus||[];const prev=new Set((selectedGpus()||'').split(',').filter(Boolean).map(Number));
   $('#s-gpus').innerHTML=all.length?all.map(g=>`<label class="chk" style="margin:0"><input type="checkbox" value="${g.index}" ${prev.size&&!prev.has(g.index)?'':'checked'}> GPU${g.index} · ${g.vram_gb} GB</label>`).join(''):'<span style="color:var(--muted)">none for this backend</span>';
-  document.querySelectorAll('#s-gpus input').forEach(c=>c.addEventListener('change',()=>{const n=[...document.querySelectorAll('#s-gpus input:checked')].length;$('#s-split').disabled=n<2;updateCmd();if(QUANTS)listQuants();}));
+  document.querySelectorAll('#s-gpus input').forEach(c=>c.addEventListener('change',()=>{const n=[...document.querySelectorAll('#s-gpus input:checked')].length;$('#s-split').disabled=n<2;updateCmd();if(QUANTS)listQuants();loadCatalog();}));
   $('#s-split').disabled=(all.length)<2;
 }
 function renderBuild(b){
@@ -3462,12 +3398,12 @@ async function loadReleases(){
 function branchValue(){const v=$('#branch-sel').value;return v==='__custom'?$('#branch').value.trim():v;}
 async function loadCatalog(){
   const qs=HW?`?backend=${HW.backend}&gpus=${encodeURIComponent(selectedGpus())}&ctx=${$('#ctx').value}&kv=${$('#kv').value}&priority=${$('#prio').value}`:'';
-  const j=await api('/api/catalog'+qs);CATALOG=j.catalog;const m=j.machine;
-  $('#catalog-note').style.display='';$('#catalog-note').textContent=m?`Ranked for this machine: ${m.cards} ${m.backend.toUpperCase()} card${m.cards===1?'':'s'}, ${m.vram_total_gb} GB VRAM, ${m.ram_gb} GB RAM, ${$('#ctx').value} context, ${$('#prio').value} priority. Sizes are estimates until you open a model.`:'';
-  $('#catalog').innerHTML=CATALOG.map(c=>{const v=c.verdict||{};const cls=v.fit==='fits'?'ok':v.fit==='offload'?'warn':'crit';
-    return `<div class="card ${v.fit==='none'?'dim':''}" data-repo="${esc(c.repo)}"><div class="t">${esc(c.name)}${v.best?' <span class="pill ok" style="font-size:.65rem">best for this machine</span>':''}</div><div class="r">${esc(c.repo)}</div><div class="b">${esc(c.blurb)}</div>
-    <div class="fit ${cls}">${v.tag?`<b>${esc(v.tag)}</b> ~${v.size_gb} GB · ${esc(v.mode)}`:`~${v.size_gb} GB even at 2-bit · ${esc(v.mode)}`}</div>
-    <div class="tags"><span class="tag">${esc(c.arch)}</span>${c.mtp?'<span class="tag">MTP</span>':''}${c.draft_repo?'<span class="tag">MTP draft file</span>':''}${c.vision?'<span class="tag">vision</span>':''}<span class="tag">${c.kv_kb_per_token} KB/tok KV</span></div></div>`;}).join('');
+  const j=await api('/api/catalog'+qs);CATALOG=j.catalog;const m=j.machine||{};
+  $('#catalog-note').textContent=m.gpus?`Ranked for this machine: ${m.vram_total_gb} GB VRAM on ${m.gpus} ${(m.backend||'').toUpperCase()} card${m.gpus===1?'':'s'}, ${m.ram_gb} GB RAM, ${$('#ctx').value} context, ${$('#kv').value} KV.`:'No compute GPU detected - verdicts assume CPU only.';
+  $('#catalog').innerHTML=CATALOG.map((c,i)=>{const f=c.fit||{};const cls=f.ok?(f.rank===0?'ok':f.rank===1?'ok':'warn'):'crit';
+    return `<div class="card${f.ok?'':' dim'}" data-repo="${esc(c.repo)}"><div class="t">${esc(c.name)}${i===0&&f.ok?' <span class="pill ok" style="font-size:.65rem">best for this machine</span>':''}</div><div class="r">${esc(c.repo)}</div><div class="b">${esc(c.blurb)}</div>
+    <div class="fit ${cls}">${esc(f.verdict||'')}</div>
+    <div class="tags"><span class="tag">${esc(c.arch)}</span>${c.mtp?'<span class="tag">MTP</span>':''}${c.draft_repo?'<span class="tag">MTP draft</span>':''}${c.vision?'<span class="tag">vision</span>':''}<span class="tag">${c.kv_kb_per_token} KB/tok KV</span></div></div>`;}).join('');
   document.querySelectorAll('.card').forEach(el=>el.onclick=()=>{$('#repo').value=el.dataset.repo;listQuants();});
 }
 async function listQuants(){
@@ -3539,14 +3475,82 @@ async function startServer(){
   try{await post('/api/server/start',o);}catch(e){return toast(e.message);}
   stream('/api/server/stream',$('#log-srv'),()=>{});
 }
+const EP={running:false,port:null,tab:'agents',net:null};
+function epHosts(net){const hs=[];if(net.server.lan){for(const ip of net.ips)hs.push(ip);if(net.hostname)hs.push(net.hostname);}else hs.push('127.0.0.1');return [...new Set(hs)];}
+function snippet(kind,base,model){
+  const m=model||'local';
+  switch(kind){
+    case 'opencode':return `// ~/.config/opencode/opencode.json (Windows: %USERPROFILE%\\.config\\opencode\\opencode.json)
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "aios": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "AIOS llama-server",
+      "options": { "baseURL": "${base}" },
+      "models": { "${m}": { "name": "${m}" } }
+    }
+  },
+  "model": "aios/${m}"
+}`;
+    case 'openwebui':return `Open WebUI -> Admin Settings -> Connections -> OpenAI API
+  URL:  ${base}
+  Key:  none   (type anything, e.g. "aios")
+Models appear automatically; or set OPENAI_API_BASE_URL=${base} in the container env.`;
+    case 'continue':return `// Continue (config.yaml)
+models:
+  - name: ${m}
+    provider: openai
+    model: ${m}
+    apiBase: ${base}
+    apiKey: aios
+
+// Cline / Roo Code: API Provider = OpenAI Compatible, Base URL = ${base}, Model ID = ${m}, API Key = aios`;
+    case 'python':return `from openai import OpenAI
+client = OpenAI(base_url="${base}", api_key="aios")
+r = client.chat.completions.create(model="${m}", messages=[{"role": "user", "content": "Hello"}], stream=True)
+for chunk in r:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)`;
+    case 'dsh':return `# dsh (DeepSeek Harness): add a custom OpenAI-compatible provider
+dsh provider add aios --type openai --base-url ${base} --api-key none --model ${m}
+dsh --provider aios`;
+    case 'claude':return `# Claude Code speaks the Anthropic API, so put an OpenAI->Anthropic router in front of llama-server,
+# e.g. claude-code-router:  npm i -g @musistudio/claude-code-router
+# provider entry: { "name": "aios", "api_base_url": "${base}/chat/completions", "api_key": "none", "models": ["${m}"] }
+# then:  ccr code
+# (Without a router, Claude Code cannot use an OpenAI-compatible endpoint.)`;
+    case 'env':return `# Any OpenAI-SDK based tool
+set OPENAI_BASE_URL=${base}
+set OPENAI_API_KEY=aios
+# bash:  export OPENAI_BASE_URL=${base} OPENAI_API_KEY=aios`;
+    case 'curl':return `curl ${base}/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"${m}\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"`;
+  }return '';}
+async function renderEndpoint(){
+  const box=$('#endpoint');box.hidden=!EP.running;if(!EP.running)return;
+  let net;try{net=await api('/api/net');}catch{return;}EP.net=net;
+  const hosts=epHosts(net);const port=net.server.port||EP.port;const model=net.server.model.replace(/\.gguf$/i,'');
+  setPill('#ep-scope',net.server.lan?'reachable on the LAN':'this computer only',net.server.lan?'ok':'warn');
+  const urlRow=(u,label)=>`<div style="display:flex;gap:.5rem;align-items:center;margin:.2rem 0"><code style="user-select:all">${esc(u)}</code>${label?`<span style="color:var(--muted);font-size:.78rem">${esc(label)}</span>`:''}<button class="btn" style="padding:.1rem .5rem;font-size:.75rem" data-copy="${esc(u)}">copy</button></div>`;
+  $('#ep-urls').innerHTML=hosts.map((h,i)=>urlRow(`http://${h}:${port}/v1`,i===0&&net.server.lan?'primary':'')).join('')+`<div style="font-size:.8rem;color:var(--muted);margin-top:.3rem">model id: <code>${esc(model)}</code> (llama-server also accepts any name)</div>`;
+  $('#ep-browser-urls').innerHTML=hosts.map(h=>urlRow(`http://${h}:${port}/`,'chat UI')).join('')+urlRow(`http://${hosts[0]}:${port}/metrics`,'Prometheus metrics')+(net.aios.lan?urlRow(`http://${hosts[0]}:${net.aios.port}/`,'this AIOS page'):'');
+  let note='';
+  if(!net.server.lan){note=`llama-server is bound to 127.0.0.1, so only this computer can reach it. Set Bind to 0.0.0.0 and restart the server to share it on the LAN. <button class="btn" id="ep-bindlan" style="padding:.1rem .5rem;font-size:.75rem">Set bind to 0.0.0.0</button>`;}
+  else{note=`If another machine gets "connection refused", Windows Firewall is blocking port ${port}. <button class="btn" id="ep-fw" style="padding:.1rem .5rem;font-size:.75rem">Allow port ${port} in Windows Firewall</button> <span style="color:var(--muted)">(adds an inbound rule; UAC prompt)</span>`+(net.aios.lan?'':` · AIOS itself is bound to 127.0.0.1; start it with <code>--host 0.0.0.0</code> to open this page from other devices.`);}
+  $('#ep-lan-note').innerHTML=note;
+  const b=$('#ep-bindlan');if(b)b.onclick=()=>{$('#s-host').value='0.0.0.0';updateCmd();toast('Bind set to 0.0.0.0 - Stop and Start the server to apply');};
+  const f=$('#ep-fw');if(f)f.onclick=async()=>{f.disabled=true;try{const j=await post('/api/firewall',{port});toast(j.message);}catch(e){toast(e.message);}f.disabled=false;};
+  box.querySelectorAll('[data-copy]').forEach(bt=>bt.onclick=()=>{navigator.clipboard?.writeText(bt.dataset.copy);toast('Copied');});
+  box.querySelectorAll('[data-ep]').forEach(bt=>{bt.classList.toggle('primary',bt.dataset.ep===EP.tab);bt.onclick=()=>{EP.tab=bt.dataset.ep;$('#ep-agents').hidden=EP.tab!=='agents';$('#ep-browser').hidden=EP.tab!=='browser';box.querySelectorAll('[data-ep]').forEach(x=>x.classList.toggle('primary',x.dataset.ep===EP.tab));};});
+  $('#ep-agents').hidden=EP.tab!=='agents';$('#ep-browser').hidden=EP.tab!=='browser';
+  box.querySelectorAll('[data-snip]').forEach(bt=>bt.onclick=()=>{const pre=$('#ep-snippet');const base=`http://${hosts[0]}:${port}/v1`;pre.textContent=snippet(bt.dataset.snip,base,model);pre.hidden=false;});
+}
 let wasRunning=false;
 async function pollServer(){
   try{const s=await api('/api/server/status');
     const cls=s.state==='ready'?'ok':s.running?'busy warn':'';
     setPill('#pill-srv',s.state,cls);setPill('#pill-server','server: '+s.state,cls);
     $('#btn-start').disabled=s.running;$('#btn-stop').disabled=!s.running;
-    $('#endpoint').hidden=!s.running;
-    if(s.running){const h=location.hostname;$('#ep-ui').href=`http://${h}:${s.port}/`;$('#ep-metrics').href=`http://${h}:${s.port}/metrics`;if(!wasRunning||!NET)await loadNet();}
+    if(s.running!==EP.running||s.port!==EP.port){EP.running=s.running;EP.port=s.port;renderEndpoint();}
     if(!s.running&&s.exit!=null&&s.exit!==0){setPill('#pill-srv','exited '+s.exit,'crit');if(wasRunning)toast(`llama-server exited with code ${s.exit} — see the log`);}
     wasRunning=s.running;
   }catch{}
@@ -3562,12 +3566,11 @@ async function testPrompt(){
 /* ---------- wiring ---------- */
 $('#btn-refresh').onclick=loadHW;
 $('#branch-sel').onchange=()=>{const c=$('#branch-sel').value==='__custom';$('#branch').hidden=!c;if(c)$('#branch').focus();};
-$('#backend').onchange=async()=>{await loadHW();loadCatalog();if(QUANTS)listQuants();updateCmd();};
-['#ctx','#kv','#prio'].forEach(sel=>$(sel).addEventListener('change',()=>{loadCatalog();}));
+$('#backend').onchange=async()=>{await loadHW();if(QUANTS)listQuants();updateCmd();};
 $('#btn-build').onclick=build;
 $('#btn-build-cancel').onclick=()=>post('/api/jobs/cancel',{id:$('#btn-build-cancel').dataset.id});
 $('#btn-repo').onclick=listQuants;$('#repo').addEventListener('keydown',e=>{if(e.key==='Enter')listQuants();});
-$('#ctx').onchange=$('#kv').onchange=$('#prio').onchange=()=>{if(QUANTS)listQuants();$('#s-ctx').value=$('#ctx').value;$('#s-kv').value=$('#kv').value;updateCmd();};
+$('#ctx').onchange=$('#kv').onchange=$('#prio').onchange=()=>{loadCatalog();if(QUANTS)listQuants();$('#s-ctx').value=$('#ctx').value;$('#s-kv').value=$('#kv').value;updateCmd();};
 ['#model-file','#mmproj-file','#s-draft','#s-ctx','#s-kv','#s-split','#s-ngl','#s-par','#s-mtp','#s-ub','#s-fa','#s-ncmoe','#s-spec','#s-port','#s-host','#s-extra'].forEach(s=>{$(s).addEventListener('input',updateCmd);$(s).addEventListener('change',updateCmd);});
 $('#btn-models-dir').onclick=async()=>{try{await post('/api/models/dir',{dir:$('#models-dir').value});await loadLocal();toast('Models folder set');}catch(e){toast(e.message);}};
 $('#models-dir').addEventListener('keydown',e=>{if(e.key==='Enter')$('#btn-models-dir').click();});
@@ -3592,6 +3595,41 @@ $('#btn-start').onclick=startServer;$('#btn-stop').onclick=()=>post('/api/server
 """
 
 
+AIOS_BIND = {"host": "127.0.0.1", "port": 7800}
+
+
+def lan_addresses():
+    """IPv4 addresses other machines can use to reach this box (primary route first)."""
+    ips = []
+    try:
+        sck = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sck.connect(("8.8.8.8", 80)); ips.append(sck.getsockname()[0]); sck.close()
+    except Exception:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips
+
+
+def firewall_allow(port):
+    """Windows: add an inbound allow rule for the port (UAC prompt). Returns a message."""
+    if not IS_WIN:
+        return "not Windows - open the port with your firewall tool (ufw allow %d/tcp)" % port
+    name = f"AIOS llama-server {port}"
+    cmd = (f"netsh advfirewall firewall delete rule name=\"{name}\" >nul 2>&1 & "
+           f"netsh advfirewall firewall add rule name=\"{name}\" dir=in action=allow protocol=TCP localport={port}")
+    ps = f"Start-Process -FilePath cmd.exe -ArgumentList '/c {cmd}' -Verb RunAs -Wait"
+    rc, out, err = run(["powershell", "-NoProfile", "-Command", ps], timeout=120)
+    if rc != 0:
+        return "firewall rule not added: " + (err or out or "UAC prompt declined?")
+    return f"inbound rule '{name}' added"
+
+
 def main():
     ap = argparse.ArgumentParser(description="AIOS - browser front end for building and running llama.cpp")
     ap.add_argument("--host", default="127.0.0.1")
@@ -3605,10 +3643,10 @@ def main():
     elif not os.environ.get("AIOS_MODELS") and load_state().get("models_dir"):
         MODEL_DIR = load_state()["models_dir"]
     os.makedirs(MODEL_DIR, exist_ok=True)
+    AIOS_BIND.update(host=a.host, port=a.port)
     ensure_scripts()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
     httpd.daemon_threads = True
-    httpd.bind_host = a.host
     url = f"http://{'localhost' if a.host in ('127.0.0.1', '0.0.0.0') else a.host}:{a.port}"
     print(f"AIOS {APP_VERSION}  ->  {url}   (root: {ROOT})")
     if not a.no_browser:
