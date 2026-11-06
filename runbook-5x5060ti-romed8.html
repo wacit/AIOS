@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Five 5060 Ti ROMED8 Build</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#F4F6F8; --surface:#FFFFFF; --surface-2:#EAEEF2; --ink:#161C24; --ink-2:#48525E; --muted:#76828F;
+  --line:#D3DAE2; --accent:#0F6E8C; --accent-ink:#0B5269; --accent-soft:#DDEEF3;
+  --ok:#2E7D5B; --ok-soft:#E1F1E9; --warn:#A9681A; --warn-soft:#FBF0DC; --crit:#B23A3A; --crit-soft:#FAE6E6;
+  --code-bg:#1A222C; --code-ink:#E4EAF2; --code-cmt:#8A9CB3; --code-str:#9FD3A8; --code-kw:#8FC8E0;
+  --bar-model:#0F6E8C; --bar-kv:#4FA3BE; --bar-buf:#A6CFDC; --bar-free:#D3DAE2;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0F141A; --surface:#161D25; --surface-2:#1E2731; --ink:#E6EBF2; --ink-2:#B3BDC9; --muted:#7F8C9B;
+    --line:#2A3542; --accent:#5FB3CC; --accent-ink:#8ACBDE; --accent-soft:#12303A;
+    --ok:#5FBF93; --ok-soft:#14291F; --warn:#E0A64B; --warn-soft:#2E2718; --crit:#E07A7A; --crit-soft:#331C1C;
+    --code-bg:#0B1015; --code-ink:#E4EAF2; --code-cmt:#7C8EA3; --code-str:#9FD3A8; --code-kw:#8FC8E0;
+    --bar-model:#3E93AD; --bar-kv:#5FB3CC; --bar-buf:#2E5765; --bar-free:#2A3542;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0F141A; --surface:#161D25; --surface-2:#1E2731; --ink:#E6EBF2; --ink-2:#B3BDC9; --muted:#7F8C9B;
+  --line:#2A3542; --accent:#5FB3CC; --accent-ink:#8ACBDE; --accent-soft:#12303A;
+  --ok:#5FBF93; --ok-soft:#14291F; --warn:#E0A64B; --warn-soft:#2E2718; --crit:#E07A7A; --crit-soft:#331C1C;
+  --code-bg:#0B1015; --code-ink:#E4EAF2; --code-cmt:#7C8EA3; --code-str:#9FD3A8; --code-kw:#8FC8E0;
+  --bar-model:#3E93AD; --bar-kv:#5FB3CC; --bar-buf:#2E5765; --bar-free:#2A3542;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+code,pre,kbd,.mono{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace}
+code{background:var(--surface-2);padding:.1em .4em;border-radius:4px;font-size:.88em}
+pre{background:var(--code-bg);color:var(--code-ink);padding:1rem 1.2rem;border-radius:8px;overflow-x:auto;font-size:.84rem;line-height:1.55;margin:1rem 0}
+pre code{background:none;padding:0;font-size:inherit}
+pre .c{color:var(--code-cmt)} pre .s{color:var(--code-str)} pre .k{color:var(--code-kw)}
+h1,h2,h3{font-family:"Bricolage Grotesque","IBM Plex Sans",sans-serif;text-wrap:balance;line-height:1.15;margin:0}
+h1{font-size:2.5rem;font-weight:700;letter-spacing:-.01em}
+h2{font-size:1.55rem;font-weight:700;margin-top:3.5rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+h3{font-size:1.12rem;font-weight:700;margin-top:1.8rem}
+h2+p,h3+p{margin-top:.6rem}
+p{margin:.9rem 0}
+ul,ol{padding-left:1.3rem}li{margin:.3rem 0}
+.eyebrow{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:3rem;max-width:1140px;margin:0 auto;padding-block:2.5rem 5rem;padding-inline:1.5rem}
+nav{position:sticky;top:calc(env(safe-area-inset-top,0px) + 1.5rem);align-self:start;font-size:.86rem}
+nav ol{list-style:none;padding:0;margin:.8rem 0 0;display:flex;flex-direction:column;gap:.15rem}
+nav a{display:block;padding:.3rem .6rem;border-radius:5px;color:var(--ink-2)}
+nav a:hover{background:var(--surface-2);text-decoration:none}
+nav .ph{color:var(--muted);font-size:.7rem;margin-right:.35rem;font-variant-numeric:tabular-nums}
+header .lede{font-size:1.1rem;color:var(--ink-2);max-width:62ch;margin-top:1rem}
+.spec{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.8rem;margin:1.6rem 0 0}
+.spec div{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:.7rem .9rem}
+.spec .k{font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.spec .v{font-weight:600;margin-top:.15rem;font-variant-numeric:tabular-nums}
+.gate{border-left:4px solid var(--ok);background:var(--ok-soft);padding:.8rem 1rem;border-radius:0 8px 8px 0;margin:1.4rem 0}
+.gate b{color:var(--ok)}
+.callout{border-left:4px solid var(--warn);background:var(--warn-soft);padding:.8rem 1rem;border-radius:0 8px 8px 0;margin:1.2rem 0}
+.callout.crit{border-color:var(--crit);background:var(--crit-soft)}
+.callout.info{border-color:var(--accent);background:var(--accent-soft)}
+table{border-collapse:collapse;width:100%;font-size:.9rem;margin:1rem 0}
+.tw{overflow-x:auto}
+th,td{text-align:left;padding:.55rem .7rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+td.mono,td code{white-space:nowrap}
+.vram{margin:1.2rem 0}
+.vram .row{display:grid;grid-template-columns:170px minmax(0,1fr) 90px;gap:.8rem;align-items:center;margin:.45rem 0;font-size:.88rem}
+.vram .bar{display:flex;height:14px;border-radius:4px;overflow:hidden;background:var(--bar-free)}
+.vram .bar span{display:block;height:100%}
+.vram .m{background:var(--bar-model)}.vram .kv{background:var(--bar-kv)}.vram .b{background:var(--bar-buf)}
+.vram .t{text-align:right;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:1.2rem;font-size:.78rem;color:var(--muted);margin-top:.5rem;flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:.35rem;vertical-align:-1px}
+.pill{display:inline-block;font-size:.72rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);letter-spacing:.03em}
+.steps{counter-reset:s;list-style:none;padding:0;margin:1rem 0}
+.steps li{counter-increment:s;position:relative;padding-left:2.4rem;margin:.9rem 0}
+.steps li::before{content:counter(s);position:absolute;left:0;top:.05rem;width:1.7rem;height:1.7rem;border-radius:50%;background:var(--accent);color:#fff;font-weight:700;font-size:.85rem;display:flex;align-items:center;justify-content:center;font-family:"IBM Plex Mono",monospace}
+.topo{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:.6rem;margin:1rem 0}
+.slot{border:1px solid var(--line);border-radius:8px;padding:.6rem .7rem;background:var(--surface);font-size:.84rem}
+.slot .n{font-family:"IBM Plex Mono",monospace;font-size:.72rem;color:var(--muted)}
+.slot.gpu{border-color:var(--accent);background:var(--accent-soft)}
+.slot .w{font-weight:600}
+@media (max-width:820px){.layout{grid-template-columns:1fr;gap:1.5rem}nav{position:static}h1{font-size:2rem}.vram .row{grid-template-columns:1fr;gap:.25rem}.vram .t{text-align:left}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+html{scroll-behavior:smooth}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav aria-label="Phases">
+  <div class="eyebrow">Runbook</div>
+  <ol>
+    <li><a href="#box"><span class="ph">00</span>The box</a></li>
+    <li><a href="#p1"><span class="ph">01</span>Hardware &amp; power</a></li>
+    <li><a href="#p2"><span class="ph">02</span>BIOS</a></li>
+    <li><a href="#p3"><span class="ph">03</span>Windows &amp; driver</a></li>
+    <li><a href="#p4"><span class="ph">04</span>Toolchain</a></li>
+    <li><a href="#p5"><span class="ph">05</span>AIOS &amp; build</a></li>
+    <li><a href="#p6"><span class="ph">06</span>Serve</a></li>
+    <li><a href="#p7"><span class="ph">07</span>Verify &amp; benchmark</a></li>
+    <li><a href="#p8"><span class="ph">08</span>Tuning</a></li>
+    <li><a href="#ref"><span class="ph">—</span>Flag &amp; env reference</a></li>
+    <li><a href="#trouble"><span class="ph">—</span>Troubleshooting</a></li>
+  </ol>
+</nav>
+
+<main>
+<header>
+  <div class="eyebrow">llama.cpp · CUDA · Windows 11</div>
+  <h1>Five RTX 5060 Tis on the ROMED8‑2T</h1>
+  <p class="lede">Phase‑gated setup for the five‑card EPYC box: from the BIOS settings that let five 16 GB frame buffers map, through the CUDA 12.8+ toolchain Blackwell needs, to Qwen3.6‑35B‑A3B and Qwen3.8‑Flash‑Next served and benchmarked with AIOS — split across the cards that help, with experts in the 128 GB of RAM where they don't fit. Each phase ends with a gate; don't move on until it passes.</p>
+  <div class="spec">
+    <div><div class="k">Board</div><div class="v">ASRock Rack ROMED8‑2T</div></div>
+    <div><div class="k">CPU</div><div class="v">EPYC 7443 · 24C/48T Zen 3</div></div>
+    <div><div class="k">RAM</div><div class="v">128 GB DDR4 ECC</div></div>
+    <div><div class="k">GPUs</div><div class="v">5 × RTX 5060 Ti 16 GB</div></div>
+    <div><div class="k">VRAM total</div><div class="v">80 GB (≈75 GB usable)</div></div>
+    <div><div class="k">AIOS</div><div class="v">0.4.2 · scripts v6</div></div>
+  </div>
+</header>
+
+<h2 id="box">00 — What this box is, and the two numbers that shape it</h2>
+<p>Each RTX 5060 Ti is a Blackwell card (compute 12.0 → <code>sm_120</code>) with 16 GB of GDDR7 on a 128‑bit bus (448 GB/s) and a PCIe 5.0 <b>x8</b> link; the ROMED8‑2T gives each its own Gen4 x16 slot, so every card runs at Gen4 x8. Five of them are <b>80 GB of VRAM</b>, about 75 GB usable after the driver's share, with 16 GB the hard ceiling for anything that must sit on one card.</p>
+<p>The second number is <b>128 GB of RAM</b>. That is what makes the big MoE run: Qwen3.8‑Flash‑Next at UD‑Q4_K_XL is 111 GB, so it never fits the cards, but with <code>--n-cpu-moe</code> the attention layers, shared weights and KV stay on the GPUs while 40‑odd GB of experts are served from RAM by the EPYC's eight memory channels. Qwen3.6‑35B‑A3B (22 GB at UD‑Q4_K_XL) is the opposite case: it fits on two cards, and with only 3B active parameters it usually decodes <em>faster</em> on two cards than on five — the benchmark's GPU‑count stage measures exactly that.</p>
+<div class="callout info">Backend: <b>CUDA</b>, picked automatically. The build script installs CUDA Toolkit 12.8+ (older toolkits don't know <code>compute_120</code>) and builds with <code>GGML_CUDA_FA_ALL_QUANTS=ON</code> so quantized KV caches get flash‑attention kernels. Vulkan also works on these cards but is slower; there is no reason to use it here.</div>
+
+<h2 id="p1">01 — Hardware and power</h2>
+<p>The ROMED8‑2T has seven PCIe 4.0 x16 slots straight off the CPU (128 lanes, no bifurcation tricks needed). Five dual‑slot cards in seven slots means two of them sit adjacent; put the gaps where the hottest cards would otherwise be. Blower/turbo 5060 Tis stack without complaint; open‑fan cards want the spacing.</p>
+<div class="topo">
+  <div class="slot gpu"><div class="n">PCIE1 · x16</div><div class="w">5060 Ti #0</div>Gen4 x8</div>
+  <div class="slot gpu"><div class="n">PCIE2 · x16</div><div class="w">5060 Ti #1</div>Gen4 x8</div>
+  <div class="slot"><div class="n">PCIE3 · x16</div>empty / airflow</div>
+  <div class="slot gpu"><div class="n">PCIE4 · x16</div><div class="w">5060 Ti #2</div>Gen4 x8</div>
+  <div class="slot gpu"><div class="n">PCIE5 · x16</div><div class="w">5060 Ti #3</div>Gen4 x8</div>
+  <div class="slot"><div class="n">PCIE6 · x16</div>empty / airflow</div>
+  <div class="slot gpu"><div class="n">PCIE7 · x16</div><div class="w">5060 Ti #4</div>Gen4 x8</div>
+</div>
+<p>Power: five cards at 180 W plus a 200 W EPYC and eight DIMMs is about 1.2 kW under a full prompt‑processing load — a 1500–1600 W PSU with a separate 8‑pin lead per card (no pigtails). Decode is bandwidth‑bound and draws far less; prefill is where the peak happens. Keep models on NVMe (the board's M.2 or a U.2 bay); the 111 GB Flash‑Next file is read in full on every start.</p>
+<div class="gate"><b>Gate 01:</b> the board POSTs with all five cards seated and the BMC web UI lists five PCIe devices with no training errors in its event log.</div>
+
+<h2 id="p2">02 — BIOS</h2>
+<p>This is the phase that bites — you have already seen it on the Z890 board: a BIOS update resets these to defaults, and the symptom is a card silently missing from Device Manager (or present with <b>Code 12</b>, "not enough free resources"). Five 16 GB BARs cannot be mapped below 4 GB, so the first setting is mandatory.</p>
+<div class="tw"><table>
+<tr><th>Setting</th><th>Value</th><th>Why</th></tr>
+<tr><td>Advanced → PCIe/PCI/PnP Configuration → <b>Above 4G Decoding</b></td><td>Enabled</td><td>Lets the firmware place five 16 GB BARs above the 4 GB line. Without it cards drop out or get Code 12.</td></tr>
+<tr><td>Advanced → PCIe/PCI/PnP Configuration → <b>Re‑Size BAR Support</b></td><td>Enabled</td><td>Full‑VRAM BAR; <code>nvidia-smi -q | findstr BAR1</code> shows 16 GB when it's on. Faster weight uploads and host↔device copies.</td></tr>
+<tr><td>Boot → <b>CSM</b></td><td>Disabled</td><td>ReBAR needs a pure UEFI boot; CSM also forces legacy VGA on the ASPEED.</td></tr>
+<tr><td>Advanced → PCIe slot link speed</td><td>Auto / Gen4</td><td>Gen4 x8 per card is the card's ceiling on this board.</td></tr>
+<tr><td>Advanced → NB Configuration → <b>IOMMU</b></td><td>Enabled</td><td>Harmless on bare‑metal Windows; needed for Hyper‑V/WSL GPU passthrough later.</td></tr>
+<tr><td>Advanced → NB Configuration → <b>NUMA nodes per socket (NPS)</b></td><td>NPS1</td><td>One memory domain. Matters here: with experts in RAM, <code>--n-cpu-moe</code> wants all eight channels behind one node.</td></tr>
+<tr><td>Advanced → SR‑IOV</td><td>Disabled</td><td>Not used on Windows; keeps the BAR map simpler.</td></tr>
+</table></div>
+<p>Menu wording differs a little between ASRock Rack BIOS revisions; the option names are stable even when their menu moves. Save with F10 and cold‑boot (full power‑off) after changing the 4G/ReBAR pair — a warm reboot sometimes keeps the old BAR map.</p>
+<div class="gate"><b>Gate 02:</b> Windows Device Manager lists five <code>NVIDIA GeForce RTX 5060 Ti</code> adapters (plus the ASPEED BMC adapter) with no warning icons, and each one's Properties → Resources shows a "Large Memory Range" spanning roughly 16 GB.</div>
+
+<h2 id="p3">03 — Windows 11 and the NVIDIA driver</h2>
+<ol class="steps">
+  <li><b>Edition.</b> Windows 11 Pro is enough (one socket, 48 threads). Apply all cumulative updates before the driver.</li>
+  <li><b>Driver.</b> Install the current NVIDIA Game Ready or Studio driver (either works; Studio updates less often). Reboot. The CUDA 12.8 toolkit needs driver ≥ 570.</li>
+  <li><b>ReBAR check.</b> <code>nvidia-smi -q -d MEMORY | findstr /i "BAR1"</code> — BAR1 Total should read 16384 MiB per card. 256 MiB means phase 02.</li>
+  <li><b>Power plan.</b> High performance; disable sleep and disk idle. A sleeping host with 100 GB of weights mapped does not resume cleanly.</li>
+  <li><b>Defender exclusion.</b> Exclude the models folder and <code>bin</code>; real‑time scanning of a 111 GB GGUF on every open is measurable.</li>
+  <li><b>LAN access.</b> Start AIOS with <code>--host 0.0.0.0</code> so the GUI and the served model are reachable from your desk; phase 06 covers the firewall rule.</li>
+</ol>
+<pre><code><span class="c"># PowerShell - all five cards, VRAM, driver, link width, any error codes</span>
+nvidia-smi --query-gpu=index,name,memory.total,pcie.link.gen.current,pcie.link.width.current,driver_version --format=csv
+pnputil /enum-devices /class Display /problem</code></pre>
+<div class="gate"><b>Gate 03:</b> <code>nvidia-smi</code> lists five cards at 16384 MiB on Gen4 x8, <code>pnputil</code> lists no problem devices, and BAR1 is 16 GB on all five.</div>
+
+<h2 id="p4">04 — Toolchain (CUDA ≥ 12.8)</h2>
+<p>Blackwell is compute capability 12.0, which only CUDA Toolkit <b>12.8</b> and newer can target; an older toolkit fails at configure time with <code>nvcc fatal: Unsupported gpu architecture 'compute_120'</code>. <code>build-llama.ps1</code> reads the compute capability from <code>nvidia-smi</code>, installs the toolkit through winget (<code>--source winget</code>, which sidesteps the msstore certificate failure) when it is missing or too old, and configures with <code>CMAKE_CUDA_ARCHITECTURES=120</code>. Git, CMake, Ninja and Visual Studio Build Tools with the C++ workload come the same way. Ninja + nvcc is used on purpose — it avoids the "No CUDA toolset found" MSBuild‑integration trap.</p>
+<pre><code><span class="c"># Manual alternative, if you'd rather pre-install before the first build</span>
+winget install --id Git.Git -e --source winget
+winget install --id Kitware.CMake -e --source winget
+winget install --id Ninja-build.Ninja -e --source winget
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Nvidia.CUDA -e --source winget
+
+<span class="c"># Verify</span>
+nvcc --version                     <span class="c">&lt;- release 12.8 or newer</span>
+nvidia-smi --query-gpu=compute_cap --format=csv     <span class="c">&lt;- 12.0 x5</span></code></pre>
+<div class="gate"><b>Gate 04:</b> <code>nvcc --version</code> reports 12.8+ and <code>nvidia-smi</code> reports compute capability 12.0 on all five cards.</div>
+
+<h2 id="p5">05 — AIOS and the build</h2>
+<ol class="steps">
+  <li>Clone <code>github.com/wacit/AIOS</code> to <code>C:\AIOS</code> (or copy <code>C:\code\Work\AIOS</code> from the desktop). Only <code>aios.py</code> is strictly required — it rewrites the four scripts next to itself when they are missing or older than v6.</li>
+  <li>Install Python 3.11+ (<code>winget install --id Python.Python.3.12 -e --source winget</code>). No pip packages are needed.</li>
+  <li>Start it: <code>python C:\AIOS\aios.py --host 0.0.0.0</code> and open <code>http://&lt;box-ip&gt;:7800</code> from your desk.</li>
+  <li>Section 1 should read: EPYC 7443 · 128 GB · GPU0–GPU4 NVIDIA GeForce RTX 5060 Ti 16 GB (cc 12.0) · backend <span class="pill">auto (cuda)</span>. The ASPEED BMC adapter is filtered out.</li>
+  <li>Section 2: backend <b>auto</b>, branch <b>master</b> (or the newest <code>bNNNNN</code> release for reproducibility), tick <b>clean rebuild</b> the first time, click <b>Build</b>.</li>
+</ol>
+<p>What the log should show, in order:</p>
+<pre><code>==&gt; Detecting hardware
+    CPU : AMD EPYC 7443 24-Core Processor  (24 cores / 48 threads)
+    RAM : 128 GB
+    GPU0: NVIDIA GeForce RTX 5060 Ti  16.0 GB  nvidia/discrete  cc=12.0  driver=5xx.xx
+    GPU1..GPU4: (same)
+    Backend: cuda  (CUDA architectures: 120)
+==&gt; Checking toolchain
+    MSVC : C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools
+    CUDA : 12.8  (C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8)
+==&gt; Configuring
+    cmake (BoringSSL) ... -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DGGML_CUDA_FA_ALL_QUANTS=ON -DGGML_CUDA_GRAPHS=ON
+==&gt; Building with 48 threads (this takes a while with CUDA / SYCL)
+    [.../...] ...
+==&gt; Smoke test
+    Available devices: CUDA0..CUDA4   <span class="c">&lt;- llama-server --list-devices</span></code></pre>
+<p>A full CUDA build on the 7443 takes 20–30 minutes; the FA‑all‑quants kernels are the slow part.</p>
+<div class="gate"><b>Gate 05:</b> the smoke test lists five CUDA devices and <code>bin\build-info.json</code> has <code>"backend": "cuda"</code>, <code>"cuda_archs": "120"</code> and five entries under <code>gpus</code>.</div>
+
+<h2 id="p6">06 — Serve: the two test models</h2>
+<h3>Which quant fits</h3>
+<p>Section 2's catalog ranks this for the detected hardware, but the two targets are worth seeing laid out. Per‑card overhead on CUDA is about 1.2 GB; both models have tiny KV caches (hybrid DeltaNet attention, 2 KV heads), so context is nearly free.</p>
+<div class="vram">
+  <div class="row"><div>Qwen3.6‑35B‑A3B UD‑Q4_K_XL</div><div class="bar"><span class="m" style="width:30%"></span><span class="kv" style="width:2%"></span><span class="b" style="width:8%"></span></div><div class="t">22 + 1 + 6 GB · 2 cards</div></div>
+  <div class="row"><div>Qwen3.6‑35B‑A3B Q8_0</div><div class="bar"><span class="m" style="width:49%"></span><span class="kv" style="width:2%"></span><span class="b" style="width:8%"></span></div><div class="t">37 + 1 + 6 GB · 3 cards</div></div>
+  <div class="row"><div>Flash‑Next UD‑Q3_K_XL</div><div class="bar"><span class="m" style="width:93%"></span><span class="kv" style="width:2%"></span><span class="b" style="width:5%"></span></div><div class="t">90 GB · ~20 GB experts in RAM</div></div>
+  <div class="row"><div>Flash‑Next UD‑Q4_K_XL</div><div class="bar"><span class="m" style="width:93%"></span><span class="kv" style="width:2%"></span><span class="b" style="width:5%"></span></div><div class="t">111 GB · ~42 GB experts in RAM</div></div>
+  <div class="legend"><span><i style="background:var(--bar-model)"></i>weights on GPU</span><span><i style="background:var(--bar-kv)"></i>KV cache @ 32K</span><span><i style="background:var(--bar-buf)"></i>buffers</span><span><i style="background:var(--bar-free)"></i>free of 75 GB</span></div>
+</div>
+<p><b>Qwen3.6‑35B‑A3B:</b> download UD‑Q4_K_XL (speed) or Q8_0 (quality) with <em>also download MTP / draft GGUF</em> ticked — the draft lives in the sibling <code>-MTP-GGUF</code> repo and AIOS fetches it for you. <b>Qwen3.8‑Flash‑Next:</b> UD‑Q4_K_XL is the one to run on 128 GB; tick the draft box too (same repo). The catalog shows it as "runs with ~42 GB of experts in RAM"; the benchmark finds the smallest <code>--n-cpu-moe</code> that loads (typically a third to half of the 48 layers) and everything below uses it.</p>
+<h3>Mode A — the fast MoE on the cards that help</h3>
+<p>For Qwen3.6‑35B‑A3B tick only the cards the GPU‑count stage recommends (two for Q4, three for Q8), split <b>layer</b>, GPU layers 999, KV <b>q8_0</b>, flash attention on, micro‑batch 1024, slots as the benchmark suggests (4 for agent fan‑out), Speculative <b>draft GGUF</b> with the MTP file selected. The remaining cards are free for Mode B.</p>
+<pre><code>CUDA_VISIBLE_DEVICES=0,1 llama-server -m models\Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf --jinja -c 65536 -fa on
+  --cache-type-k q8_0 --cache-type-v q8_0 -b 2048 -ub 1024 -t 24 --host 0.0.0.0 --port 8080 --metrics
+  --cache-reuse 256 --defrag-thold 0.1 --load-mode none -ngl 999 -sm layer -mg 0 --parallel 4
+  -md models\Qwen3.6-35B-A3B-MTP-Q8_0.gguf -ngld 99 --spec-type draft-mtp --spec-draft-n-max 4</code></pre>
+<h3>Mode B — the big MoE across all five with experts in RAM</h3>
+<p>For Flash‑Next tick all five cards, Experts on CPU = the value the benchmark found (or start at 16 and raise until it loads), split layer, KV q8_0, flash attention on, micro‑batch 1024, slots 1–2, draft GGUF selected. AIOS keeps <code>--load-mode auto</code> (mmap) here on purpose: with experts streaming from RAM, reading the whole file in first would double the memory.</p>
+<pre><code>llama-server -m models\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf --jinja -c 32768 -fa on
+  --cache-type-k q8_0 --cache-type-v q8_0 -b 2048 -ub 1024 -t 24 --host 0.0.0.0 --port 8081 --metrics
+  --cache-reuse 256 --defrag-thold 0.1 -ngl 999 --n-cpu-moe 20 -sm layer -mg 0 --parallel 1
+  -md models\Qwen3.8-Flash-Next-MTP-Q8_0.gguf -ngld 99 --spec-type draft-mtp --spec-draft-n-max 4</code></pre>
+<div class="callout">Sampling for the prompt suite and real use (Unsloth's card): thinking mode <code>--temp 1.0 --top-p 0.95 --top-k 20</code> (add <code>--presence-penalty 1.5</code> for 3.6 general use); precise coding <code>--temp 0.6</code>; instruct mode <code>--temp 0.7 --top-p 0.8 --top-k 20 --presence-penalty 1.5</code>. Put them in Extra flags.</div>
+<h3>Reaching the model from other machines and agents</h3>
+<p>While the server runs, Section 3 shows <b>Access the running model</b>. The <em>Agents</em> tab lists the OpenAI‑compatible base URL on every LAN address of this box (<code>http://192.168.x.x:8080/v1</code>) with copy buttons and ready‑to‑paste snippets for OpenCode, Open WebUI, Continue/Cline/Roo, dsh, Claude Code (through an OpenAI→Anthropic router) and a generic <code>OPENAI_BASE_URL</code>; the <em>Browser</em> tab gives llama‑server's built‑in chat page for phones and laptops on the LAN. Bind must be <code>0.0.0.0</code> for either — the card says "this computer only" and offers the switch when it isn't — and the <em>Allow port in Windows Firewall</em> button adds the inbound rule (UAC prompt), which is the usual fix for "connection refused" from another machine.</p>
+<div class="gate"><b>Gate 06:</b> the server pill turns <em>ready</em>, the log ends with <code>srv update_slots: all slots are idle</code>, <code>nvidia-smi</code> shows memory in use only on the cards you ticked, and a second device on the LAN opens the chat page.</div>
+
+<h2 id="p7">07 — Verify and benchmark</h2>
+<p>The quick way is Section 4 — <b>Benchmark</b>. Pick the model (and its draft GGUF if you downloaded one), leave every stage ticked, choose a judge, and run. It sweeps GPU count, split mode, flash attention, KV type and micro‑batch with <code>llama-bench</code>, then tests 1/4/8 parallel slots and the speculative modes (built‑in MTP, draft file, n‑gram) against a temporary llama‑server, runs the streamer prompt suite (Browser OS, Breakout, voxel world, hexagon balls, pelican SVG, to‑do app, plus your own) with a live render of each result and a 1–10 score from the judge, and ends with a <em>Use these settings</em> button that fills Section 3. Expect 20–40 minutes per model on this box; the running server is stopped during the slot and prompt stages. The manual commands below are the same measurements by hand.</p>
+<pre><code><span class="c"># From any LAN machine</span>
+curl http://&lt;box-ip&gt;:8080/health
+curl http://&lt;box-ip&gt;:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"x\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hi in five words.\"}]}"
+
+<span class="c"># By hand (no environment setup needed on CUDA)</span>
+cd C:\AIOS\bin
+llama-bench.exe --list-devices                                   <span class="c">&lt;- CUDA0..CUDA4 expected</span>
+
+<span class="c"># Qwen3.6-35B-A3B: 2 cards vs 5 cards, layer vs row</span>
+set CUDA_VISIBLE_DEVICES=0,1
+llama-bench.exe -m ..\models\Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf -ngl 99 -sm layer,row -mg 0 -fa 1 -ctk q8_0 -ctv q8_0 -ub 1024 -p 512 -n 128 -r 3 -o md
+set CUDA_VISIBLE_DEVICES=
+llama-bench.exe -m ..\models\Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf -ngl 99 -sm layer -mg 0 -fa 1 -ctk q8_0 -ctv q8_0 -ub 1024 -p 512 -n 128 -r 3 -o md
+
+<span class="c"># Flash-Next: experts in RAM, try a few offload counts</span>
+llama-bench.exe -m ..\models\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf -ngl 99 -sm layer -ncmoe 16,24,32 -fa 1 -ctk q8_0 -ctv q8_0 -ub 1024 -p 512 -n 128 -r 2 -o md</code></pre>
+<p>Record <code>pp512</code> (prefill) and <code>tg128</code> (decode) for each configuration. For a 3B‑active MoE every extra card in a layer split is a PCIe hop per layer boundary for almost no bandwidth gain, so expect two cards to win on decode and five to win only on prefill; the slot test then shows how far aggregate throughput climbs with 4–8 parallel requests, which is where five cards pay off. For Flash‑Next the number to watch is decode speed versus <code>--n-cpu-moe</code>: fewer experts in RAM is faster until the cards run out of room. Your Coding Agent Latency Monitor (port 7900) can point at the box for TTFT under load.</p>
+<div class="gate"><b>Gate 07:</b> both models complete a benchmark run with a saved result (runs table in Section 4), chat completions are coherent, and decode numbers are stable across repetitions (a falling third run means thermal throttling — check card spacing and chassis airflow).</div>
+
+<h2 id="p8">08 — Tuning knobs that matter on this box</h2>
+<div class="tw"><table>
+<tr><th>Knob</th><th>Start</th><th>Move it when</th></tr>
+<tr><td>GPU count (GPU picker)</td><td>benchmark's pick</td><td>Fewer cards for small‑active MoE (decode latency), all cards for throughput with many slots or for models that need the memory.</td></tr>
+<tr><td>Context <code>-c</code></td><td>65536 (3.6) / 32768 (Flash‑Next)</td><td>KV is tiny on both; raise freely for long documents. Flash‑Next's card says keep ≥ 128K for thinking quality if the cards have room.</td></tr>
+<tr><td>KV cache type</td><td>q8_0</td><td>q4_0 only if VRAM is the constraint; f16 if a model shows odd punctuation.</td></tr>
+<tr><td>Micro‑batch <code>-ub</code></td><td>1024</td><td>2048 if prefill speed matters more than expert‑gather cost; 512 on the Flash‑Next if a long prompt OOMs on card 0.</td></tr>
+<tr><td>Split <code>-sm</code></td><td>layer</td><td><code>row</code> only when the benchmark shows it winning; it rarely does over PCIe x8.</td></tr>
+<tr><td>Slots <code>--parallel</code></td><td>4 (3.6) / 1 (Flash‑Next)</td><td>8 for agent fan‑out on the 35B; keep 1–2 on the offloaded model, each slot adds expert traffic from RAM.</td></tr>
+<tr><td>Experts on CPU <code>--n-cpu-moe</code></td><td>benchmark's pick</td><td>Lower is faster until the cards OOM at load; raise when <code>--parallel</code> or context grows.</td></tr>
+<tr><td>Speculative</td><td>draft GGUF (MTP)</td><td>Switch to n‑gram for repetitive code output if the draft doesn't win by 8% in the speculative stage; none for many slots.</td></tr>
+<tr><td><code>--load-mode</code></td><td>none / auto</td><td>AIOS uses <code>none</code> (read into RAM) when the whole file fits RAM with room, <code>auto</code> (mmap) when experts are offloaded.</td></tr>
+<tr><td>Threads <code>-t</code></td><td>24</td><td>On the offloaded model the CPU side does real work: keep all 24 physical cores, and leave SMT threads to the OS.</td></tr>
+<tr><td>Power limit</td><td>default (180 W)</td><td><code>nvidia-smi -pl 140</code> per card cuts heat with a small decode loss; prefill slows more.</td></tr>
+</table></div>
+
+<h2 id="ref">Flag and environment reference</h2>
+<div class="tw"><table>
+<tr><th>Name</th><th>Where</th><th>Meaning</th></tr>
+<tr><td><code>CUDA_VISIBLE_DEVICES</code></td><td>env</td><td><code>0,1</code> — which cards a process sees. AIOS sets it from the GPU picker; indices follow <code>nvidia-smi</code> order.</td></tr>
+<tr><td><code>CUDA_MODULE_LOADING=LAZY</code></td><td>env</td><td>Set by AIOS; faster start, lower VRAM at idle.</td></tr>
+<tr><td><code>-sm layer -mg 0</code></td><td>args</td><td>Whole layers per card, main GPU 0 for the shared tensors.</td></tr>
+<tr><td><code>--n-cpu-moe N</code> / <code>-ncmoe</code></td><td>args</td><td>Expert tensors of the first N layers stay in system RAM (MoE only).</td></tr>
+<tr><td><code>-md … -ngld 99 --spec-type draft-mtp</code></td><td>args</td><td>Separate MTP draft GGUF on the GPU; the benchmark also tries <code>draft</code> in case this build names it so.</td></tr>
+<tr><td><code>--spec-type ngram-simple</code></td><td>args</td><td>Draft‑free lookup decoding; helps repetitive code/agent output.</td></tr>
+<tr><td><code>--cache-reuse 256 --defrag-thold 0.1</code></td><td>args</td><td>MoE serving defaults in AIOS: reuse prompt prefixes across slots, keep the KV compact.</td></tr>
+<tr><td><code>-fa on</code></td><td>args</td><td>Flash attention; required for a quantized V cache. Always on for CUDA here.</td></tr>
+<tr><td><code>--list-devices</code></td><td>args</td><td>Prints what this build can see; first thing to run when a card is "missing".</td></tr>
+</table></div>
+
+<h2 id="trouble">Troubleshooting</h2>
+<div class="tw"><table>
+<tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
+<tr><td>A card vanished from Device Manager after a BIOS update; or Code 12</td><td>Above 4G Decoding / ReBAR reset to defaults</td><td>Phase 02, then a cold boot. Reseat the card if it's still gone.</td></tr>
+<tr><td><code>nvcc fatal: Unsupported gpu architecture 'compute_120'</code></td><td>CUDA toolkit older than 12.8</td><td>Let the build script install the current toolkit; uninstall the old one if <code>cudart64_12.dll</code> conflicts.</td></tr>
+<tr><td>Build log shows <code>No CUDA toolset found</code></td><td>MSBuild generator instead of Ninja</td><td>The script uses Ninja; if you build by hand, pass <code>-G Ninja</code>.</td></tr>
+<tr><td>Model load fails with an allocation error on card 0 only</td><td>Main GPU carries the shared tensors plus KV plus buffers</td><td>Lower <code>-ub</code>, use <code>--tensor-split</code> in Extra flags to give card 0 less, or raise <code>--n-cpu-moe</code> on the offloaded model.</td></tr>
+<tr><td>Flash‑Next loads but decodes at a crawl</td><td>Too many experts in RAM, or RAM already full (page cache from <code>--load-mode none</code>)</td><td>Lower <code>--n-cpu-moe</code> to the minimum that loads; make sure load mode is <code>auto</code> for this model; NPS1 in BIOS.</td></tr>
+<tr><td>Draft GGUF rejected: unknown spec type</td><td>This llama.cpp names external MTP drafts differently</td><td>The benchmark tries both <code>draft-mtp</code> and <code>draft</code>; use whichever it reports as working in Section 3's Speculative.</td></tr>
+<tr><td>Garbage / repeated tokens</td><td>Stale binary on PATH, or a quant newer than the build</td><td>Run <code>bin\llama-server.exe</code> from AIOS; rebuild on master.</td></tr>
+<tr><td>Decode speed falls off over a long session</td><td>Thermal throttling on the adjacent cards</td><td>Re‑space the cards, more chassis airflow, or <code>nvidia-smi -pl 140</code>.</td></tr>
+<tr><td>LAN client gets "connection refused"</td><td>Windows Firewall, or server bound to 127.0.0.1</td><td>Section 3's access card: switch bind to 0.0.0.0 and click "Allow port in Windows Firewall".</td></tr>
+<tr><td>winget: <code>0x8a15005e</code> server certificate did not match</td><td>msstore source behind TLS inspection</td><td>The scripts pass <code>--source winget</code>; or <code>winget source remove msstore</code>.</td></tr>
+</table></div>
+<p style="color:var(--muted);font-size:.85rem;margin-top:3rem">Companion files: <code>C:\code\Work\AIOS</code> (aios.py 0.4.2, build‑llama.ps1 v6, README "Machine profile: 5x RTX 5060 Ti on ROMED8‑2T"), repo github.com/wacit/AIOS. Sibling runbooks: <em>Dual B60 ProArt Build</em> (the desktop), <em>Qwen3.8‑27B on Dual 5060 Ti</em>, <em>Arc Pro B60/B70 on Ubuntu</em>. Expected‑output blocks are targets, not transcripts, until the first full run on this box.</p>
+</main>
+</div>
+</body>
+</html>
