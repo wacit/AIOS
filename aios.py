@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "0.4.2"
+APP_VERSION = "0.5.0"
 SCRIPTS_VERSION = 6   # bump when the embedded build/launch scripts change
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR = os.path.join(ROOT, "bin")
@@ -1402,6 +1402,7 @@ def job_bench(job, body):
         if SERVER.running():
             job.log("   stopping the running llama-server for the duration of the test"); SERVER.stop()
         for n in (1, 4, 8):
+            SERVER.hw = hw
             SERVER.start(server_args(hw, entry, model, dict(serve_opts, parallel=n)), model, server_env(hw, entry, serve_opts))
             try:
                 _wait_ready(job)
@@ -1425,6 +1426,7 @@ def job_bench(job, body):
     if prompts and stages.get("prompts", True):
         job.log(f"== Prompt suite: {len(prompts)} prompts with the best settings")
         if SERVER.running(): SERVER.stop()
+        SERVER.hw = hw
         SERVER.start(server_args(hw, entry, model, dict(serve_opts, parallel=1)), model, server_env(hw, entry, serve_opts))
         try:
             _wait_ready(job)
@@ -1479,10 +1481,160 @@ def job_bench(job, body):
     job.finish(True, f"== done: results saved (run {run['id']})")
 
 
+
+# ---------------------------------------------------------------------------
+# Local Inference Observatory integration (github: local-inference-observatory, serve.py on :9111)
+# AIOS can start/stop serve.py, registers every llama-server it launches as a target, and shows the
+# fleet inline (the Observatory page sets frame-ancestors 'none', so it is read through AIOS, not framed).
+# ---------------------------------------------------------------------------
+OBS_PORT = int(os.environ.get("AIOS_OBSERVATORY_PORT", "9111"))
+
+
+def obs_path():
+    cands = [os.environ.get("AIOS_OBSERVATORY", ""), load_state().get("observatory_path", "")]
+    if IS_WIN:
+        cands += [r"C:\local-inference-observatory\observatory\serve.py", os.path.join(ROOT, "..", "local-inference-observatory", "observatory", "serve.py")]
+    else:
+        cands += [os.path.expanduser("~/local-inference-observatory/observatory/serve.py"), "/opt/local-inference-observatory/observatory/serve.py"]
+    for c in cands:
+        if c and os.path.exists(c):
+            return os.path.abspath(c)
+    return ""
+
+
+def _obs_headers(write=False):
+    h = {"Accept": "application/json"}
+    tok = os.environ.get("OBS_TOKEN")
+    if tok:
+        h["X-Obs-Token"] = tok
+    if write:
+        h["X-Requested-With"] = "lio"
+        h["Content-Type"] = "application/json"
+    return h
+
+
+def obs_api(path, body=None, timeout=6):
+    url = f"http://127.0.0.1:{OBS_PORT}{path}"
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=_obs_headers(write=body is not None), method="POST" if data else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def obs_status():
+    out = {"path": obs_path(), "port": OBS_PORT, "running": False, "managed": OBSPROC.running(), "version": None, "targets": None, "error": None}
+    try:
+        j = obs_api("/api/config", timeout=3)
+        out.update(running=True, version=j.get("version"), targets=j.get("targets"), config_path=j.get("config_path"),
+                   config_error=j.get("config_error"))
+    except urllib.error.HTTPError as e:
+        out.update(running=True, error=f"HTTP {e.code} from the Observatory (token required?)")
+    except Exception as e:   # noqa
+        out["error"] = None if "refused" in str(e).lower() or "10061" in str(e) else str(e)
+    return out
+
+
+def obs_target_id(port):
+    return f"aios-{re.sub(r'[^a-z0-9]+', '-', socket.gethostname().lower())}-{port}"
+
+
+def obs_register(port, model, hw, extra_labels=None, enabled=True):
+    """Create or update the Observatory target for the llama-server on this port (same id -> same history)."""
+    try:
+        cfg = obs_api("/api/config/targets", timeout=4)
+    except Exception:
+        return False
+    url = f"http://127.0.0.1:{port}/v1"
+    tid = obs_target_id(port)
+    existing = next((t for t in cfg.get("targets", []) if t.get("id") == tid), None) or \
+               next((t for t in cfg.get("targets", []) if (t.get("url") or "").rstrip("/") == url), None)
+    use = hw.get("compute_gpus") or []
+    labels = {"host": socket.gethostname(), "backend": hw.get("backend") or "", "via": "AIOS",
+              "gpus": f"{len(use)}x {use[0]['name'].replace('NVIDIA GeForce ', '').replace('Intel(R) Arc(TM) ', 'Arc ').replace(' Graphics', '')}" if use else "cpu",
+              "model": os.path.basename(model or "")[:60]}
+    labels.update(extra_labels or {})
+    body = {"name": f"AIOS llama-server :{port}" + (" (bench)" if port == 8089 else ""), "url": url,
+            "metrics_url": f"http://127.0.0.1:{port}/metrics", "labels": labels, "enabled": enabled,
+            "probe": "auto", "interval": 5}
+    try:
+        if existing:
+            obs_api(f"/api/config/targets/{existing['id']}", body)
+        else:
+            body["id"] = tid
+            obs_api("/api/config/targets", body)
+        return True
+    except Exception:
+        return False
+
+
+def obs_set_enabled(port, enabled):
+    try:
+        cfg = obs_api("/api/config/targets", timeout=4)
+        url = f"http://127.0.0.1:{port}/v1"
+        t = next((t for t in cfg.get("targets", []) if t.get("id") == obs_target_id(port) or (t.get("url") or "").rstrip("/") == url), None)
+        if t:
+            obs_api(f"/api/config/targets/{t['id']}", {"enabled": enabled})
+    except Exception:
+        pass
+
+
+class ObsProc:
+    """serve.py as a managed child process, with a captured log (same shape as Server)."""
+    def __init__(self):
+        self.proc, self.lines, self.started, self.args = None, [], None, []
+        self.lock = threading.Lock()
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, lan=False):
+        if self.running():
+            raise RuntimeError("Observatory already running (managed by AIOS)")
+        path = obs_path()
+        if not path:
+            raise RuntimeError("serve.py not found - set the Observatory path field (e.g. C:\\local-inference-observatory\\observatory\\serve.py)")
+        st = obs_status()
+        if st["running"]:
+            raise RuntimeError(f"an Observatory is already listening on port {OBS_PORT} (started outside AIOS) - use that one, or stop it first")
+        args = [sys.executable, path, "--port", str(OBS_PORT)]
+        if lan:
+            args += ["--host", "0.0.0.0"]
+            if not os.environ.get("OBS_TOKEN"):
+                args += ["--insecure-lan"]   # targets.json carries API keys; without a token serve.py refuses LAN binding
+        self.args = args
+        self.lines, self.started = [], time.time()
+        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                     cwd=os.path.dirname(path), encoding="utf-8", errors="replace",
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self):
+        p = self.proc
+        for line in p.stdout:
+            with self.lock:
+                self.lines.append(line.rstrip("\n"))
+                if len(self.lines) > 2000:
+                    del self.lines[:500]
+        p.wait()
+        with self.lock:
+            self.lines.append(f"!! serve.py exited with code {p.returncode}")
+
+    def stop(self):
+        if self.running():
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+OBSPROC = ObsProc()
+
+
 class Server:
     def __init__(self):
         self.proc, self.args, self.lines, self.started, self.port = None, [], [], None, 8080
-        self.model, self.env_extra = None, {}
+        self.model, self.env_extra, self.hw = None, {}, None
         self.lock = threading.Lock()
 
     def running(self):
@@ -1515,6 +1667,8 @@ class Server:
                                      bufsize=1, env=env, cwd=BIN_DIR, encoding="utf-8", errors="replace",
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         threading.Thread(target=self._pump, daemon=True).start()
+        hw = getattr(self, "hw", None) or {}
+        threading.Thread(target=lambda: obs_register(self.port, model, hw), daemon=True).start()
 
     def _pump(self):
         p = self.proc
@@ -1543,6 +1697,7 @@ class Server:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+            threading.Thread(target=lambda: obs_set_enabled(self.port, False), daemon=True).start()
 
     def health(self):
         if not self.running():
@@ -1718,6 +1873,21 @@ class Handler(BaseHTTPRequestHandler):
                 opts["mtp"] = opts.get("mtp", "1") == "1"
                 self.send_json({"args": server_args(hw, entry, q.get("model", ["<model>"])[0], opts),
                                 "env": server_env(hw, entry, opts)})
+            elif p == "/api/obs/status":
+                self.send_json(obs_status())
+            elif p == "/api/obs/fleet":
+                try:
+                    j = obs_api("/api/fleet", timeout=5)
+                    try:
+                        ev = obs_api("/api/events?limit=12", timeout=4).get("events", [])
+                    except Exception:
+                        ev = []
+                    self.send_json({"fleet": j, "events": ev, "lan": AIOS_BIND["host"] in ("0.0.0.0", "::")})
+                except Exception as e:   # noqa
+                    self.send_json({"error": f"Observatory not reachable on :{OBS_PORT} ({str(e).splitlines()[0][:120]})"}, 502)
+            elif p == "/api/obs/stream":
+                off = int(q.get("offset", ["0"])[0])
+                self.sse_lines(lambda: OBSPROC.lines, lambda: not OBSPROC.running(), off)
             elif p == "/api/net":
                 st = SERVER.status()
                 bind = None
@@ -1813,6 +1983,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not model or not os.path.exists(model):
                     return self.send_json({"error": "model file not found"}, 400)
                 args = server_args(hw, entry, model, body)
+                SERVER.hw = hw
                 SERVER.start(args, model, server_env(hw, entry, body))
                 st = load_state(); st["last_server"] = body; save_state(st)
                 time.sleep(2.0)
@@ -1820,6 +1991,29 @@ class Handler(BaseHTTPRequestHandler):
                     tail = "\n".join(SERVER.lines[-6:])
                     return self.send_json({"error": f"llama-server exited immediately (code {SERVER.proc.returncode}).\n{tail}"}, 500)
                 self.send_json(SERVER.status())
+            elif p == "/api/obs/start":
+                try:
+                    OBSPROC.start(lan=bool(body.get("lan")))
+                    time.sleep(1.5)
+                    if not OBSPROC.running():
+                        return self.send_json({"error": "serve.py exited at once:\n" + "\n".join(OBSPROC.lines[-6:])}, 500)
+                    self.send_json(obs_status())
+                except Exception as e:   # noqa
+                    self.send_json({"error": str(e)}, 400)
+            elif p == "/api/obs/stop":
+                OBSPROC.stop()
+                self.send_json(obs_status())
+            elif p == "/api/obs/path":
+                pth = (body.get("path") or "").strip().strip('"')
+                if pth and not os.path.exists(pth):
+                    return self.send_json({"error": "that file does not exist"}, 400)
+                st = load_state(); st["observatory_path"] = pth; save_state(st)
+                self.send_json(obs_status())
+            elif p == "/api/obs/register":
+                if not SERVER.running():
+                    return self.send_json({"error": "llama-server is not running"}, 409)
+                ok = obs_register(SERVER.port, SERVER.model, SERVER.hw or detect_all(), enabled=True)
+                self.send_json({"ok": ok} if ok else {"error": "registration failed - is the Observatory running, and started without --no-config-edit?"}, 200 if ok else 502)
             elif p == "/api/firewall":
                 port = int(body.get("port") or SERVER.port)
                 self.send_json({"message": firewall_allow(port)})
@@ -3028,6 +3222,13 @@ input[type=text]{min-width:16rem}
 .card:hover{border-color:var(--accent)}
 .card.sel{border-color:var(--accent);background:var(--accent-soft)}
 .card.dim{opacity:.6}
+.fleet{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.7rem;margin-top:.8rem}
+.tile{border:1px solid var(--line);border-radius:8px;padding:.7rem .8rem;background:var(--surface);display:flex;flex-direction:column;gap:.25rem;font-size:.85rem}
+.tile .t{font-weight:600;display:flex;gap:.4rem;align-items:center;justify-content:space-between}
+.tile .kvs{display:grid;grid-template-columns:1fr 1fr;gap:.1rem .6rem;font-variant-numeric:tabular-nums}
+.tile .kvs span:nth-child(odd){color:var(--muted);font-size:.72rem;text-transform:uppercase;letter-spacing:.05em}
+.tile svg{width:100%;height:28px;display:block}
+.tile.off{opacity:.6}
 .card .fit{font-size:.78rem;font-weight:600;padding:.15rem .45rem;border-radius:4px;background:var(--surface-2);align-self:flex-start}
 .card .fit.ok{color:var(--ok);background:var(--ok-soft)}.card .fit.warn{color:var(--warn);background:var(--warn-soft)}.card .fit.crit{color:var(--crit);background:var(--crit-soft)}
 .card .t{font-weight:600}
@@ -3242,6 +3443,24 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
       <h3 style="margin-top:1.2rem;font-size:.95rem">Previous runs</h3>
       <div class="tw"><table id="bench-runs"><thead><tr><th>When</th><th>Model</th><th>Backend / GPUs</th><th>Best settings</th><th class="num">tg128</th><th class="num">pp512</th><th class="num">Slots agg.</th><th class="num">Score</th><th></th></tr></thead><tbody></tbody></table></div>
     </section>
+    <!-- 5 observe -->
+    <section class="panel">
+      <h2><span class="n">5</span>Observe <span class="pill" id="pill-obs">checking</span></h2>
+      <div class="note">The <b>Local Inference Observatory</b> (serve.py, port 9111) watches every OpenAI-compatible server on your network and keeps history in SQLite. AIOS starts and stops it here, registers each llama-server it launches as a target (same target id on restarts, so history accumulates; the benchmark's temporary server shows up as <em>bench</em>), and shows the fleet below.</div>
+      <div class="row" style="align-items:flex-end">
+        <div class="field" style="flex:1"><label>serve.py path<i class="info" tabindex="0" data-tip="Where the Observatory's serve.py lives. Auto-detected at C:\local-inference-observatory\observatory\serve.py; set it here if you keep it elsewhere (also AIOS_OBSERVATORY env)."></i></label><input type="text" id="obs-path" spellcheck="false" style="min-width:24rem"></div>
+        <button class="btn" id="obs-path-save" type="button">Use path</button>
+        <label class="chk"><input type="checkbox" id="obs-lan"> share on LAN<i class="info" tabindex="0" data-tip="Start serve.py with --host 0.0.0.0 so the dashboard is reachable from other devices. targets.json holds API keys, so serve.py needs OBS_TOKEN set in AIOS's environment for that; without it AIOS passes --insecure-lan."></i></label>
+        <button class="btn primary" id="obs-start">Start Observatory</button>
+        <button class="btn danger" id="obs-stop" disabled>Stop</button>
+        <a class="btn" id="obs-open" target="_blank" rel="noopener" hidden>Open dashboard ↗</a>
+        <button class="btn" id="obs-register" hidden>Register running server</button>
+      </div>
+      <div class="note" id="obs-note"></div>
+      <div class="fleet" id="obs-fleet"></div>
+      <div class="log" id="log-obs-events" style="height:120px"></div>
+      <details style="margin-top:.6rem"><summary style="cursor:pointer;color:var(--muted);font-size:.85rem">serve.py log</summary><div class="log" id="log-obs" style="height:160px"></div></details>
+    </section>
   </main>
 </div>
 <div class="toast" id="toast"></div>
@@ -3266,6 +3485,41 @@ function stream(url,el,onDone){
   return es;
 }
 function setPill(id,text,cls){const p=$(id);p.textContent=text;p.className='pill '+(cls||'');}
+
+/* ---------- observatory ---------- */
+let OBS={running:false,managed:false,timer:null,evOff:0,streaming:false};
+function sparkSvg(pts){if(!pts||pts.length<2)return '';const vs=pts.map(p=>p[1]||0);const max=Math.max(...vs,1);const w=200,h=28;const d=vs.map((v,i)=>`${(i/(vs.length-1))*w},${h-(v/max)*(h-2)-1}`).join(' ');return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline fill="none" stroke="var(--accent)" stroke-width="1.5" points="${d}"/></svg>`;}
+async function loadObs(){
+  let st;try{st=await api('/api/obs/status');}catch(e){return;}
+  OBS.running=st.running;OBS.managed=st.managed;
+  if(document.activeElement!==$('#obs-path'))$('#obs-path').value=st.path||'';
+  setPill('#pill-obs',st.running?(st.managed?'running (AIOS)':'running'):st.path?'stopped':'not installed',st.running?'ok':st.path?'warn':'crit');
+  $('#obs-start').disabled=st.running;$('#obs-stop').disabled=!st.managed;
+  $('#obs-open').hidden=!st.running;$('#obs-open').href=`http://${location.hostname}:${st.port}/`;
+  $('#obs-register').hidden=!st.running;
+  let note=st.running?`Observatory ${st.version||''} on port ${st.port}${st.targets!=null?` · ${st.targets} targets`:''}${st.config_error?` · <span style="color:var(--crit)">targets.json error: ${esc(st.config_error)}</span>`:''}`:st.path?`serve.py found; not running. Start it here or run <code>python "${esc(st.path)}"</code>.`:`serve.py not found. Install the Local Inference Observatory (C:\local-inference-observatory) or set its path above.`;
+  if(st.error)note+=` · <span style="color:var(--warn)">${esc(st.error)}</span>`;
+  $('#obs-note').innerHTML=note;
+  if(st.running){renderFleet();if(!OBS.timer)OBS.timer=setInterval(renderFleet,6000);}else{$('#obs-fleet').innerHTML='';if(OBS.timer){clearInterval(OBS.timer);OBS.timer=null;}}
+  if(st.managed&&!OBS.streaming){OBS.streaming=true;stream('/api/obs/stream',$('#log-obs'),()=>{OBS.streaming=false;});}
+}
+async function renderFleet(){
+  let j;try{j=await api('/api/obs/fleet');}catch(e){$('#obs-fleet').innerHTML=`<div class="note warn">${esc(e.message)}</div>`;return;}
+  const ts=j.fleet.targets||[];
+  const v=(x,d=1)=>x==null||isNaN(x)?'—':Number(x).toFixed(d);
+  $('#obs-fleet').innerHTML=ts.map(t=>{const l=t.latest||{};const on=t.status==='online';const cls=on?'ok':t.status==='auth'||t.status==='degraded'?'warn':'crit';
+    const last=t.last||{};const g=k=>l[k]!=null?l[k]:(last[k]?last[k].v:null);
+    return `<div class="tile ${on?'':'off'}"><div class="t"><span>${esc(t.name)}</span><span class="pill ${cls}" style="font-size:.65rem">${esc(t.status)}</span></div>
+      <div style="font-size:.75rem;color:var(--muted);overflow-wrap:anywhere">${esc(t.url)}${t.backend?' · '+esc(t.backend):''}${t.source&&/probe/i.test(t.source)?' · probe':''}</div>
+      ${sparkSvg(t.spark)}
+      <div class="kvs"><span>decode</span><span>${v(g('dec')??g('pr_dec'))} t/s</span><span>prefill</span><span>${v(g('pre')??g('pr_pre'),0)} t/s</span><span>ttft p95</span><span>${v(g('ttft95')??g('pr_ttft'),2)} s</span><span>kv</span><span>${v(g('kv'),0)} %</span><span>run / wait</span><span>${g('run')??g('sb')??'—'} / ${g('wait')??(g('sn')!=null?g('sn')+' slots':'—')}</span><span>api</span><span>${v(l.lat,0)} ms</span></div>
+      ${t.error?`<div style="font-size:.75rem;color:var(--crit)">${esc(t.error)}</div>`:''}</div>`;}).join('')||'<div class="note">No targets yet - start llama-server and AIOS registers it, or add targets in the Observatory\'s Configuration tab.</div>';
+  const el=$('#log-obs-events');el.innerHTML=(j.events||[]).slice().reverse().map(e=>`<div class="${e.level==='error'?'err':e.level==='warn'?'':'dim'}">${new Date((e.ts||0)*1000).toLocaleTimeString()}  ${esc(e.tid||'fleet')}: ${esc(e.msg)}${e.n>1?` (×${e.n})`:''}</div>`).join('');el.scrollTop=el.scrollHeight;
+}
+$('#obs-start').onclick=async()=>{$('#obs-start').disabled=true;try{await post('/api/obs/start',{lan:$('#obs-lan').checked});toast('Observatory started');}catch(e){toast(e.message);}await loadObs();};
+$('#obs-stop').onclick=async()=>{try{await post('/api/obs/stop');}catch(e){toast(e.message);}await loadObs();};
+$('#obs-path-save').onclick=async()=>{try{await post('/api/obs/path',{path:$('#obs-path').value});toast('Path saved');}catch(e){toast(e.message);}await loadObs();};
+$('#obs-register').onclick=async()=>{try{await post('/api/obs/register');toast('Registered the running llama-server with the Observatory');renderFleet();}catch(e){toast(e.message);}};
 
 /* ---------- benchmark ---------- */
 let BENCH_PROMPTS=[], BENCH_RUNS=[];
@@ -3532,7 +3786,7 @@ async function renderEndpoint(){
   setPill('#ep-scope',net.server.lan?'reachable on the LAN':'this computer only',net.server.lan?'ok':'warn');
   const urlRow=(u,label)=>`<div style="display:flex;gap:.5rem;align-items:center;margin:.2rem 0"><code style="user-select:all">${esc(u)}</code>${label?`<span style="color:var(--muted);font-size:.78rem">${esc(label)}</span>`:''}<button class="btn" style="padding:.1rem .5rem;font-size:.75rem" data-copy="${esc(u)}">copy</button></div>`;
   $('#ep-urls').innerHTML=hosts.map((h,i)=>urlRow(`http://${h}:${port}/v1`,i===0&&net.server.lan?'primary':'')).join('')+`<div style="font-size:.8rem;color:var(--muted);margin-top:.3rem">model id: <code>${esc(model)}</code> (llama-server also accepts any name)</div>`;
-  $('#ep-browser-urls').innerHTML=hosts.map(h=>urlRow(`http://${h}:${port}/`,'chat UI')).join('')+urlRow(`http://${hosts[0]}:${port}/metrics`,'Prometheus metrics')+(net.aios.lan?urlRow(`http://${hosts[0]}:${net.aios.port}/`,'this AIOS page'):'');
+  $('#ep-browser-urls').innerHTML=hosts.map(h=>urlRow(`http://${h}:${port}/`,'chat UI')).join('')+urlRow(`http://${hosts[0]}:${port}/metrics`,'Prometheus metrics')+(net.aios.lan?urlRow(`http://${hosts[0]}:${net.aios.port}/`,'this AIOS page'):'')+(OBS.running?urlRow(`http://${hosts[0]}:9111/`,'Observatory dashboard'):'');
   let note='';
   if(!net.server.lan){note=`llama-server is bound to 127.0.0.1, so only this computer can reach it. Set Bind to 0.0.0.0 and restart the server to share it on the LAN. <button class="btn" id="ep-bindlan" style="padding:.1rem .5rem;font-size:.75rem">Set bind to 0.0.0.0</button>`;}
   else{note=`If another machine gets "connection refused", Windows Firewall is blocking port ${port}. <button class="btn" id="ep-fw" style="padding:.1rem .5rem;font-size:.75rem">Allow port ${port} in Windows Firewall</button> <span style="color:var(--muted)">(adds an inbound rule; UAC prompt)</span>`+(net.aios.lan?'':` · AIOS itself is bound to 127.0.0.1; start it with <code>--host 0.0.0.0</code> to open this page from other devices.`);}
@@ -3584,7 +3838,7 @@ $('#btn-start').onclick=startServer;$('#btn-stop').onclick=()=>post('/api/server
   const s=await api('/api/server/status');if(s.running)stream('/api/server/stream',$('#log-srv'),()=>{});
   try{const st=await api('/api/state');const l=st.last_server;if(l){for(const [k,id] of Object.entries({ctx:'#s-ctx',kv:'#s-kv',split:'#s-split',ngl:'#s-ngl',parallel:'#s-par',ub:'#s-ub',fa:'#s-fa',ncmoe:'#s-ncmoe',spec:'#s-spec',draft:'#s-draft',port:'#s-port',host:'#s-host',extra:'#s-extra'}))if(l[k]!=null)$(id).value=l[k];if(l.mtp!=null)$('#s-mtp').checked=!!l.mtp;if(l.gpus){const on=new Set(l.gpus.split(',').map(Number));document.querySelectorAll('#s-gpus input').forEach(c=>{c.checked=on.has(Number(c.value));});}if(l.model)$('#model-file').value=l.model;if(l.repo)$('#repo').value=l.repo;updateCmd();}}catch{}
   pollServer();setInterval(pollServer,3000);
-  loadBench();
+  loadBench();loadObs();setInterval(loadObs,20000);
   // resume a benchmark that is still running
   try{const {jobs}=await api('/api/jobs');const b=jobs.find(j=>j.kind==='bench'&&j.status==='running');if(b){setPill('#pill-bench','running','busy');$('#btn-bench').disabled=true;$('#btn-bench-cancel').disabled=false;$('#btn-bench-cancel').onclick=()=>post('/api/jobs/cancel',{id:b.id});stream(`/api/jobs/${b.id}/stream`,$('#log-bench'),async()=>{const j=await api(`/api/jobs/${b.id}`);setPill('#pill-bench',j.status,j.status==='done'?'ok':'crit');$('#btn-bench').disabled=false;$('#btn-bench-cancel').disabled=true;await loadBench();if(j.result)showBench(j.result);});}}catch{}
   if(!$('#repo').value){$('#repo').value=CATALOG[0].repo;}listQuants();

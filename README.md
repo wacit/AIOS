@@ -136,6 +136,18 @@ Only the 16 full layers hold KV cache, so context is cheap: about **64 KB/token 
   mode temp 1.0 / top_p 0.95 / top_k 20; coding temp 0.6 (Extra flags).
 * BIOS: Above 4G Decoding + Re-Size BAR on, CSM off; five 24 GB BARs need it just like Arc. PSU: 5 x 180 W + CPU ~ 1.2 kW.
 
+## Observatory integration (section 5, v0.5.0)
+* AIOS finds the Local Inference Observatory's `serve.py` (`C:\local-inference-observatory\observatory\serve.py`,
+  or the path you set / `AIOS_OBSERVATORY`), starts and stops it as a managed process (port 9111; "share on LAN"
+  passes `--host 0.0.0.0`, with `--insecure-lan` unless `OBS_TOKEN` is set), and streams its log.
+* Every llama-server AIOS launches is registered as an Observatory target through its Configuration API
+  (`POST /api/config/targets`, `X-Requested-With: lio`): url `http://127.0.0.1:<port>/v1`, metrics at `/metrics`,
+  labels host/backend/gpus/model, a stable id per port so history accumulates across restarts. Stopping the server
+  disables the target (history kept). The benchmark's temporary server on 8089 appears as "(bench)".
+* The fleet is shown inline (tiles with decode/prefill, TTFT p95, KV, run/wait, API latency, sparkline, and the
+  event log) by reading the Observatory API through AIOS - its page cannot be framed (`frame-ancestors 'none'`),
+  so "Open dashboard" opens it in a new tab. serve.py refuses to start when no target is enabled.
+
 ## Model recommendations and LAN access (v0.4.2)
 * The catalog in section 2 is ranked for the detected machine: each model gets a verdict (fits on one card / split
   across N of M cards / runs with ~X GB of experts in RAM / does not fit) and a suggested quant for the chosen
