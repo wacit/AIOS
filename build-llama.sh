@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 # Build llama.cpp from source on Ubuntu (22.04 / 24.04 / 26.04), tuned to the
 # detected CPU / RAM / GPU(s).
 #
@@ -206,14 +206,34 @@ fi
 # 3. Source
 # ---------------------------------------------------------------------------
 step "Fetching llama.cpp source"
+# Preflight: a clone touched once by sudo/root has root-owned files and every later fetch fails with
+# "cannot lock ref ... Permission denied". Catch it here with the exact fix.
+if [[ -d "$SRC_DIR" && $EUID -ne 0 ]]; then
+  FOREIGN="$(find "$SRC_DIR" ! -user "$(id -un)" -print -quit 2>/dev/null || true)"
+  if [[ -n "$FOREIGN" ]]; then
+    echo "!! $FOREIGN is not owned by $(id -un) (the folder was probably built once with sudo)." >&2
+    echo "!! Fix:  sudo chown -R $(id -un):$(id -gn) \"$SCRIPT_DIR\"   then build again." >&2
+    exit 3
+  fi
+fi
 if [[ ! -d "$SRC_DIR/.git" ]]; then
-  git clone https://github.com/ggml-org/llama.cpp.git "$SRC_DIR"
+  git clone --single-branch --branch master https://github.com/ggml-org/llama.cpp.git "$SRC_DIR"
 fi
 pushd "$SRC_DIR" >/dev/null
-[[ -f .git/shallow ]] && { info "Un-shallowing clone"; git fetch --unshallow; }
-git fetch origin
-git checkout -q "$BRANCH"
-git reset -q --hard "origin/$BRANCH" 2>/dev/null || true
+[[ -f .git/shallow ]] && { info "Un-shallowing clone"; git fetch --unshallow origin master; }
+# Fetch only master + release tags (+ the requested branch), not every contributor branch in the repo
+git config remote.origin.fetch "+refs/heads/master:refs/remotes/origin/master"
+git fetch --tags --force origin
+if [[ "$BRANCH" != master ]] && ! git rev-parse -q --verify "refs/tags/$BRANCH" >/dev/null \
+   && ! git cat-file -e "$BRANCH^{commit}" 2>/dev/null; then
+  git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
+    || { echo "!! '$BRANCH' is not a branch, tag or commit of ggml-org/llama.cpp" >&2; exit 4; }
+fi
+if git rev-parse -q --verify "refs/remotes/origin/$BRANCH" >/dev/null; then
+  git checkout -q -B "$BRANCH" "origin/$BRANCH"        # branch: follow the remote tip
+else
+  git checkout -q --detach "$BRANCH"                    # tag or commit
+fi
 COMMIT="$(git rev-parse --short HEAD)"
 TAG="$(git describe --tags --always 2>/dev/null)"
 info "llama.cpp $TAG ($COMMIT)"

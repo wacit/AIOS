@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 # Download (if needed) and launch Qwen3.8-27B on llama-server, tuned for the
 # detected GPUs. Defaults = "max decode speed" profile for 2x RTX 5060 Ti 16 GB.
 #

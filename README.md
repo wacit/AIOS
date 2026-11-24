@@ -46,6 +46,26 @@ Build scripts take `-Backend cuda|vulkan|sycl|cpu` / `--backend` (auto-detected 
   on some networks and previously aborted every install.
 Re-running the build script pulls the latest master and rebuilds. `-Clean` / `--clean` wipes the build dir.
 
+## What's new in 1.0 (five-card edition)
+
+Written for the ROMED8-2T / EPYC 7443 box with five RTX 5060 Ti (80 GB VRAM, 128 GB RAM) on Ubuntu 26.04; everything also runs on Windows with NVIDIA, Intel Arc or AMD cards.
+
+| Feature | Ubuntu | Windows |
+|---|---|---|
+| **Profiles** (panel 4): several llama-servers side by side, each a saved model + cards + port | pinned with `CUDA_VISIBLE_DEVICES` (NVIDIA), `GGML_VK_VISIBLE_DEVICES` (Vulkan: Intel / AMD), `ONEAPI_DEVICE_SELECTOR` (SYCL) | same |
+| **Card tiles**: VRAM, load, temperature, power per card, which profiles sit on it, planned VRAM marker | NVIDIA via nvidia-smi; Intel / AMD via sysfs where the driver publishes it | NVIDIA via nvidia-smi; Intel / AMD listed with VRAM size only |
+| **Power cap** per card | `sudo nvidia-smi -i N -pl W` (AIOS runs it if it has passwordless sudo, else shows the command) | same command in an Administrator prompt |
+| **Start on boot** per profile | systemd unit `aios-NAME.service` + launcher `services/aios-NAME.sh`, restart on failure | Scheduled Task `AIOS-NAME` at sign-in running `services\aios-NAME.cmd` |
+| **API key / alias** per server | `--api-key`, `--alias` | same |
+| **Preflight** (left column, and before every build) | files owned by another user (the "cannot lock ref ... Permission denied" build failure), started with sudo, disk space, CUDA too old for RTX 50, PCIe x1/x2 links, open-to-LAN profiles without a key | Administrator prompt, folder inside OneDrive, disk space, CUDA, open profiles |
+| **Narrow git fetch** | only `master`, release tags and the branch you ask for (was: every contributor branch) | same |
+
+Typical five-card layout: profile `coder` on GPU 0-3 (port 8080), profile `helpdesk` on GPU 4 (port 8081, small chat model). Set each up in panel 3 (tick its cards), type a name under *Save these settings as profile*, then start both in panel 4 and tick **boot**.
+
+Upgrading from 0.5: the last-used Serve settings become profile `default`; the old state file is kept as `aios-state.json.bak-0.5`. Removed profiles are kept under `profiles_removed` in `aios-state.json`. Nothing is deleted.
+
+Not yet verified on real hardware: systemd / Scheduled Task installation, live power caps, Intel / AMD sysfs telemetry.
+
 ## What the build does and why
 
 * **`CMAKE_CUDA_ARCHITECTURES` from `nvidia-smi compute_cap`** - RTX 5060 Ti is compute 12.0, so `120`.

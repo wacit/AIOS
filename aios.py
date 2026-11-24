@@ -33,8 +33,8 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "0.5.0"
-SCRIPTS_VERSION = 6   # bump when the embedded build/launch scripts change
+APP_VERSION = "1.0.0"
+SCRIPTS_VERSION = 7   # bump when the embedded build/launch scripts change
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR = os.path.join(ROOT, "bin")
 MODEL_DIR = os.environ.get("AIOS_MODELS") or os.path.join(ROOT, "models")   # overridable: --models-dir, GUI, AIOS_MODELS
@@ -741,6 +741,10 @@ def server_args(hw, entry, model_path, opts):
         a += ["--spec-type", "ngram-simple", "--spec-draft-n-max", "16"]   # draft-model-free lookup decoding: helps repetitive code/agent output
     if opts.get("mmproj"):
         a += ["--mmproj", opts["mmproj"]]
+    if opts.get("api_key"):
+        a += ["--api-key", str(opts["api_key"])]             # clients must send Authorization: Bearer <key>
+    if opts.get("alias"):
+        a += ["--alias", str(opts["alias"])]                 # model id reported by /v1/models
     if opts.get("extra"):
         extra = re.sub(r"(?<!\S)--?\s+(?=[A-Za-z])", lambda m: m.group(0).strip(), opts["extra"])  # "-- temp" -> "--temp"
         a += extra.split()
@@ -837,6 +841,15 @@ def job_build(job, backend, clean, branch):
             cmd.append("--clean")
         if branch:
             cmd += ["--branch", branch]
+    pf = preflight()
+    for c in pf["checks"]:
+        if c["level"] != "ok":
+            job.log(("!! " if c["level"] == "block" else "   ! ") + c["title"] + (" - " + c["detail"] if c["detail"] else ""))
+            if c["fix"]:
+                job.log("      fix: " + c["fix"])
+    if pf["blocked"]:
+        job.finish(False, "!! build not started - fix the item(s) marked !! above, then build again")
+        return
     ensure_scripts(job.log)
     si = script_info()
     if not si["supports_backend"]:
@@ -1632,7 +1645,8 @@ OBSPROC = ObsProc()
 
 
 class Server:
-    def __init__(self):
+    def __init__(self, name="interactive"):
+        self.name = name
         self.proc, self.args, self.lines, self.started, self.port = None, [], [], None, 8080
         self.model, self.env_extra, self.hw = None, {}, None
         self.lock = threading.Lock()
@@ -1643,6 +1657,10 @@ class Server:
     def start(self, args, model, extra_env=None):
         if self.running():
             raise RuntimeError("server already running")
+        want = int(args[args.index("--port") + 1]) if "--port" in args else 8080
+        clash = port_owner(want, exclude=self)
+        if clash:
+            raise RuntimeError(f"port {want} is already used by {clash} - pick another port or stop it first")
         exe = os.path.join(BIN_DIR, "llama-server" + EXE)
         if not os.path.exists(exe):
             raise RuntimeError("bin/llama-server not built yet")
@@ -1719,6 +1737,439 @@ class Server:
 SERVER = Server()
 
 
+# ---------------------------------------------------------------------------
+# 1.0: profiles (several llama-servers at once), GPU placement, telemetry, power caps,
+#      start-on-boot services, preflight
+# ---------------------------------------------------------------------------
+POOL = {}                      # profile name -> Server
+SERVICES_DIR = os.path.join(ROOT, "services")
+PROFILE_KEYS = ("backend", "gpus", "model", "mmproj", "draft", "ctx", "kv", "split", "ngl", "parallel", "mtp", "ub", "fa",
+                "ncmoe", "spec", "port", "host", "extra", "repo", "api_key", "alias", "load_mode", "spec_kind", "note")
+
+
+def _port_answers(port):
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def port_owner(port, exclude=None):
+    """Who already has this TCP port: another AIOS-managed server, or something outside AIOS."""
+    port = int(port)
+    for srv in [SERVER] + list(POOL.values()):
+        if srv is not exclude and srv.running() and srv.port == port:
+            return f"the '{srv.name}' server"
+    if _port_answers(port):
+        return "another program (a boot service for this profile, or a different app)"
+    return None
+
+
+def safe_name(name):
+    n = re.sub(r"[^A-Za-z0-9_-]+", "-", str(name or "").strip()).strip("-").lower()[:40]
+    if not n or n == "interactive":
+        raise ValueError("profile name must be 1-40 letters, digits, - or _ (and not 'interactive')")
+    return n
+
+
+def profiles_load():
+    """Profiles live in aios-state.json. First run on 1.0: the 0.5 'last_server' settings become profile 'default'
+    (the old state file is kept as aios-state.json.bak-0.5)."""
+    st = load_state()
+    if "profiles" not in st:
+        st["profiles"] = {}
+        last = st.get("last_server")
+        if isinstance(last, dict) and last.get("model"):
+            try:
+                if os.path.exists(STATE_FILE):
+                    shutil.copyfile(STATE_FILE, STATE_FILE + ".bak-0.5")
+            except Exception:
+                pass
+            st["profiles"]["default"] = {k: last[k] for k in PROFILE_KEYS if k in last}
+        save_state(st)
+    return st["profiles"]
+
+
+def profile_save(name, opts):
+    name = safe_name(name)
+    st = load_state(); st.setdefault("profiles", {})
+    prev = st["profiles"].get(name, {})
+    clean = {k: opts[k] for k in PROFILE_KEYS if k in opts and opts[k] not in (None, "")}
+    if not clean.get("model"):
+        raise ValueError("pick a model file first")
+    clean["port"] = int(clean.get("port") or 8080)
+    if str(clean.get("api_key") or "").startswith("__keep__"):
+        src = clean["api_key"].split(":", 1)[1] if ":" in clean["api_key"] else name
+        clean["api_key"] = (st["profiles"].get(src) or prev).get("api_key", "")
+        if not clean["api_key"]:
+            clean.pop("api_key")
+    for k in ("autostart",):
+        if k in prev:
+            clean[k] = prev[k]
+    st["profiles"][name] = clean
+    save_state(st)
+    return name
+
+
+def profile_gpu_ids(opts, hw=None):
+    hw = hw or detect_all(opts.get("backend"), gpu_selection_arg=opts.get("gpus"))
+    return [g["index"] for g in hw.get("compute_gpus") or []]
+
+
+def profile_plan(name, opts):
+    """Resolve a profile to the exact command, environment and cards it will use."""
+    hw = detect_all(opts.get("backend"), gpu_selection_arg=opts.get("gpus"))
+    entry = catalog_for(opts.get("repo") or "local/custom")      # no repo recorded: plain defaults, no MTP assumptions
+    args = server_args(hw, entry, opts.get("model") or "", opts)
+    env = server_env(hw, entry, opts)
+    if hw.get("backend") == "cuda" and "CUDA_VISIBLE_DEVICES" not in env and opts.get("gpus"):
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in profile_gpu_ids(opts, hw))
+    return hw, entry, args, env
+
+
+def profile_status(name, opts):
+    srv = POOL.get(name)
+    port = int(opts.get("port") or 8080)
+    st = srv.status() if srv else {"running": False, "state": "stopped", "port": port, "lines": 0, "exit": None}
+    if not st["running"] and _port_answers(port) and not any(x.running() and x.port == port for x in [SERVER] + list(POOL.values())):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.5) as r:
+                st["state"] = "service" if json.load(r).get("status") == "ok" else "service-loading"
+        except urllib.error.HTTPError as e:
+            st["state"] = "service-loading" if e.code == 503 else "port-in-use"
+        except Exception:
+            st["state"] = "port-in-use"
+    try:
+        size = model_size_gb(opts.get("model") or "")
+    except Exception:
+        size = 0
+    return {"name": name, "opts": {k: v for k, v in opts.items() if k != "api_key"}, "has_key": bool(opts.get("api_key")),
+            "status": st, "model_name": os.path.basename(opts.get("model") or ""), "model_gb": size,
+            "model_missing": not os.path.exists(opts.get("model") or ""), "autostart": bool(opts.get("autostart")),
+            "service": service_state(name)}
+
+
+def placement():
+    """Which profile sits on which card, with a VRAM estimate per card and overlap warnings."""
+    profs = profiles_load()
+    hw = detect_all()
+    cards = {g["index"]: {"index": g["index"], "name": g["name"], "vram_gb": g["vram_gb"], "vendor": g["vendor"],
+                          "profiles": [], "planned_gb": 0.0} for g in hw.get("all_compute_gpus") or hw.get("compute_gpus") or []}
+    rows, warnings, ports = [], [], {}
+    for name, opts in profs.items():
+        ps = profile_status(name, opts)
+        try:
+            ids = profile_gpu_ids(opts)
+        except Exception:
+            ids = []
+        ps["gpu_ids"] = ids
+        active = ps["status"]["running"] or ps["status"]["state"].startswith("service") or ps["autostart"]
+        ctx = int(opts.get("ctx") or 65536)
+        entry = catalog_for(opts.get("repo") or "local/custom")
+        kvf = {"f16": 1.0, "q8_0": 0.5, "q4_0": 0.25}.get(opts.get("kv") or "q8_0", 0.5)
+        need = ps["model_gb"] + entry.get("kv_kb_per_token", 128) * ctx * kvf / (1024 ** 2) + 1.2 * max(1, len(ids))
+        ps["need_gb"] = round(need, 1)
+        ps["fits"] = need <= sum(cards[i]["vram_gb"] for i in ids if i in cards) * 0.97 if ids else None
+        if ids and ps["fits"] is False and not int(opts.get("ncmoe") or 0):
+            warnings.append(f"'{name}' needs about {need:.0f} GB but its cards hold {sum(cards[i]['vram_gb'] for i in ids if i in cards):.0f} GB")
+        for i in ids:
+            if i in cards:
+                cards[i]["profiles"].append({"name": name, "active": active})
+                if active:
+                    cards[i]["planned_gb"] = round(cards[i]["planned_gb"] + need / max(1, len(ids)), 1)
+        if active:
+            p = int(opts.get("port") or 8080)
+            if p in ports:
+                warnings.append(f"'{name}' and '{ports[p]}' both use port {p}")
+            ports[p] = name
+        rows.append(ps)
+    for c in cards.values():
+        act = [p["name"] for p in c["profiles"] if p["active"]]
+        if len(act) > 1 and c["planned_gb"] > c["vram_gb"] * 0.97:
+            warnings.append(f"GPU{c['index']} is shared by {', '.join(act)}: about {c['planned_gb']:.0f} GB planned on a {c['vram_gb']:.0f} GB card")
+    return {"profiles": rows, "cards": sorted(cards.values(), key=lambda c: c["index"]), "warnings": warnings,
+            "backend": hw.get("backend"), "interactive": SERVER.status()}
+
+
+def profile_start(name):
+    profs = profiles_load()
+    if name not in profs:
+        raise ValueError(f"no profile named '{name}'")
+    opts = profs[name]
+    if not opts.get("model") or not os.path.exists(opts["model"]):
+        raise ValueError(f"model file not found: {opts.get('model')}")
+    hw, entry, args, env = profile_plan(name, opts)
+    srv = POOL.get(name) or Server(name)
+    POOL[name] = srv
+    srv.hw = hw
+    srv.start(args, opts["model"], env)
+    time.sleep(1.5)
+    if not srv.running():
+        raise RuntimeError(f"llama-server exited immediately (code {srv.proc.returncode}).\n" + "\n".join(srv.lines[-6:]))
+    return srv.status()
+
+
+def stop_all():
+    for srv in list(POOL.values()) + [SERVER]:
+        try:
+            srv.stop()
+        except Exception:
+            pass
+
+
+# ---- per-card telemetry + power cap -------------------------------------------------
+def _nvsmi():
+    return which("nvidia-smi") or (r"C:\Windows\System32\nvidia-smi.exe" if IS_WIN and os.path.exists(r"C:\Windows\System32\nvidia-smi.exe") else None)
+
+
+def _num(x):
+    try:
+        return float(x)
+    except Exception:
+        return None
+
+
+def telemetry():
+    """Live per-card numbers. NVIDIA: full set from nvidia-smi. Intel/AMD on Linux: what sysfs exposes (VRAM for AMD,
+    hwmon temperature/power where the driver publishes them). Other cards are listed without live values."""
+    cards = []
+    smi = _nvsmi()
+    if smi:
+        rc, out, _ = run([smi, "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,"
+                               "power.limit,power.min_limit,power.max_limit,power.default_limit,fan.speed",
+                          "--format=csv,noheader,nounits"], timeout=8)
+        if rc == 0:
+            for row in out.splitlines():
+                f = [x.strip() for x in row.split(",")]
+                if len(f) >= 11 and f[0].isdigit():
+                    cards.append({"vendor": "nvidia", "index": int(f[0]), "name": f[1], "util": _num(f[2]),
+                                  "mem_used_gb": round((_num(f[3]) or 0) / 1024, 1), "mem_total_gb": round((_num(f[4]) or 0) / 1024, 1),
+                                  "temp_c": _num(f[5]), "power_w": _num(f[6]), "power_limit_w": _num(f[7]),
+                                  "power_min_w": _num(f[8]), "power_max_w": _num(f[9]), "power_default_w": _num(f[10]),
+                                  "fan": _num(f[11]) if len(f) > 11 else None, "can_cap": True})
+    if not IS_WIN and os.path.isdir("/sys/class/drm"):
+        for card in sorted(os.listdir("/sys/class/drm")):
+            if not re.fullmatch(r"card\d+", card):
+                continue
+            dev = f"/sys/class/drm/{card}/device"
+            try:
+                vendor = open(dev + "/vendor").read().strip()
+            except Exception:
+                continue
+            v = {"0x8086": "intel", "0x1002": "amd"}.get(vendor)
+            if not v:
+                continue
+
+            def rd(path, scale=1.0):
+                try:
+                    return round(int(open(path).read().strip()) / scale, 1)
+                except Exception:
+                    return None
+            c = {"vendor": v, "index": int(card[4:]), "name": f"{v.upper()} {card}", "util": rd(dev + "/gpu_busy_percent"),
+                 "mem_used_gb": rd(dev + "/mem_info_vram_used", 1024 ** 3), "mem_total_gb": rd(dev + "/mem_info_vram_total", 1024 ** 3),
+                 "temp_c": None, "power_w": None, "power_limit_w": None, "can_cap": False}
+            hw_dir = dev + "/hwmon"
+            if os.path.isdir(hw_dir):
+                for h in os.listdir(hw_dir):
+                    c["temp_c"] = c["temp_c"] or rd(f"{hw_dir}/{h}/temp1_input", 1000)
+                    c["power_w"] = c["power_w"] or rd(f"{hw_dir}/{h}/power1_average", 1e6)
+                    c["power_limit_w"] = c["power_limit_w"] or rd(f"{hw_dir}/{h}/power1_cap", 1e6) or rd(f"{hw_dir}/{h}/power1_max", 1e6)
+            if c["mem_total_gb"] and c["mem_total_gb"] < 4:
+                continue                                    # integrated graphics
+            cards.append(c)
+    total_w = sum(c["power_w"] or 0 for c in cards)
+    return {"cards": cards, "total_power_w": round(total_w, 0) if total_w else None, "ts": time.time()}
+
+
+def power_cap(index, watts):
+    """Set an NVIDIA card's power limit. Needs root / Administrator; when AIOS has neither, return the command to run."""
+    smi = _nvsmi()
+    if not smi:
+        raise RuntimeError("power caps need nvidia-smi (NVIDIA cards only)")
+    index, watts = int(index), int(watts)
+    cmd = [smi, "-i", str(index), "-pl", str(watts)]
+    shown = f"sudo nvidia-smi -i {index} -pl {watts}" if not IS_WIN else f"nvidia-smi -i {index} -pl {watts}   (in an Administrator prompt)"
+    tries = [cmd] if IS_WIN or os.geteuid() == 0 else [["sudo", "-n"] + cmd]
+    for c in tries:
+        rc, out, err = run(c, timeout=15)
+        if rc == 0:
+            return {"ok": True, "message": (out or "").splitlines()[-1] if out else f"GPU{index} limited to {watts} W",
+                    "note": "The limit resets at reboot; add the command to a boot script to keep it."}
+    return {"ok": False, "command": shown, "message": "AIOS is not allowed to change power limits itself. Run this once:"}
+
+
+# ---- start on boot ---------------------------------------------------------------------
+def _quote_sh(a):
+    return "'" + str(a).replace("'", "'\\''") + "'"
+
+
+def service_state(name):
+    if IS_WIN:
+        return {"installed": os.path.exists(os.path.join(SERVICES_DIR, f"aios-{name}.cmd")), "kind": "task"}
+    return {"installed": os.path.exists(f"/etc/systemd/system/aios-{name}.service"), "kind": "systemd"}
+
+
+def service_files(name):
+    """Write the launcher for a profile into services/ and return (paths, install commands, remove commands)."""
+    profs = profiles_load()
+    opts = profs[name]
+    hw, entry, args, env = profile_plan(name, opts)
+    exe = os.path.join(BIN_DIR, "llama-server" + EXE)
+    os.makedirs(SERVICES_DIR, exist_ok=True)
+    env = dict(env, LLAMA_CACHE=MODEL_DIR, CUDA_MODULE_LOADING="LAZY")
+    info = build_info().get("info") or {}
+    if IS_WIN:
+        cmd_path = os.path.join(SERVICES_DIR, f"aios-{name}.cmd")
+        lines = ["@echo off", f"rem AIOS profile '{name}' - generated, re-create from the Profiles panel after changing the profile"]
+        if info.get("backend") == "sycl":
+            sv = os.path.join(info.get("oneapi_root") or oneapi_root() or "", "setvars.bat")
+            lines.append(f'call "{sv}" >nul 2>&1')
+        lines += [f'set "{k}={v}"' for k, v in env.items()]
+        lines += [f'cd /d "{BIN_DIR}"', '"' + exe + '" ' + subprocess.list2cmdline(args) + f' >> "{os.path.join(SERVICES_DIR, "aios-" + name + ".log")}" 2>&1']
+        with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("\r\n".join(lines) + "\r\n")
+        task = f"AIOS-{name}"
+        install = ["schtasks", "/Create", "/F", "/TN", task, "/SC", "ONLOGON", "/RL", "LIMITED", "/TR", f'cmd /c "{cmd_path}"']
+        remove = ["schtasks", "/Delete", "/F", "/TN", task]
+        return {"file": cmd_path, "install": [install], "remove": [remove], "start": [["schtasks", "/Run", "/TN", task]],
+                "note": "Runs when you sign in to Windows (no Administrator needed). For start-before-login, edit the task in Task Scheduler to 'Run whether user is logged on or not'."}
+    unit_path = os.path.join(SERVICES_DIR, f"aios-{name}.service")
+    sh_path = os.path.join(SERVICES_DIR, f"aios-{name}.sh")
+    user = os.environ.get("SUDO_USER") or os.environ.get("USER") or "root"
+    sh = ["#!/bin/bash", f"# AIOS profile '{name}' - generated; turn 'Boot' off and on again in AIOS after changing the profile"]
+    if info.get("backend") == "sycl":
+        sv = os.path.join(info.get("oneapi_root") or oneapi_root() or "/opt/intel/oneapi", "setvars.sh")
+        sh.append(f". {_quote_sh(sv)} --force >/dev/null 2>&1")
+    sh += [f"export {k}={_quote_sh(v)}" for k, v in env.items()]
+    sh += [f"cd {_quote_sh(BIN_DIR)}", "exec " + " ".join(_quote_sh(a) for a in [exe] + args)]
+    with open(sh_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(sh) + "\n")
+    os.chmod(sh_path, 0o750)                                  # may contain the API key: owner + group only
+    unit = "\n".join([
+        "[Unit]", f"Description=AIOS llama-server profile {name}", "After=network-online.target", "Wants=network-online.target",
+        "StartLimitIntervalSec=300", "StartLimitBurst=5", "",
+        "[Service]", "Type=simple", f"User={user}",
+        f'ExecStart=/bin/bash "{sh_path}"',
+        "Restart=on-failure", "RestartSec=10", "TimeoutStopSec=30", "",
+        "[Install]", "WantedBy=multi-user.target", ""])
+    with open(unit_path, "w", encoding="utf-8") as f:
+        f.write(unit)
+    dst = f"/etc/systemd/system/aios-{name}.service"
+    install = [["cp", unit_path, dst], ["systemctl", "daemon-reload"], ["systemctl", "enable", f"aios-{name}.service"]]
+    remove = [["systemctl", "disable", "--now", f"aios-{name}.service"], ["rm", "-f", dst], ["systemctl", "daemon-reload"]]
+    return {"file": unit_path, "install": install, "remove": remove, "start": [["systemctl", "start", f"aios-{name}.service"]],
+            "note": f"Starts at boot as user {user}, restarts on failure (5 tries in 5 minutes). Logs: journalctl -u aios-{name} -f"}
+
+
+def service_set(name, enable):
+    """Install or remove the boot service. Never elevates silently: without passwordless sudo the exact commands are returned."""
+    name = safe_name(name)
+    sf = service_files(name)
+    steps = sf["install"] if enable else sf["remove"]
+    sudo = [] if IS_WIN or os.geteuid() == 0 else ["sudo", "-n"]
+    done, failed = [], None
+    for c in steps:
+        rc, out, err = run(sudo + c, timeout=30)
+        if rc != 0 and not (not enable and c[0] in ("systemctl", "schtasks")):
+            failed = (err or out or "").strip().splitlines()[-1:] or ["failed"]
+            break
+        done.append(c)
+    ok = failed is None
+    if ok:
+        st = load_state(); st["profiles"][name]["autostart"] = bool(enable); save_state(st)
+    shown = [("sudo " if not IS_WIN else "") + (subprocess.list2cmdline(c) if IS_WIN else " ".join(_quote_sh(a) if " " in a else a for a in c)) for c in steps]
+    return {"ok": ok, "enabled": bool(enable) if ok else None, "file": sf["file"], "note": sf["note"],
+            "commands": shown, "detail": None if ok else failed[0],
+            "message": ("Boot service installed." if enable else "Boot service removed.") if ok else
+                       "AIOS could not do this itself (it needs administrator rights). Run these commands once in a terminal; the Boot box then updates by itself:"}
+
+
+# ---- preflight -------------------------------------------------------------------------
+def preflight():
+    """Checks that catch the usual build/serve failures before they happen. level: ok | warn | block."""
+    out = []
+
+    def add(level, title, detail="", fix=""):
+        out.append({"level": level, "title": title, "detail": detail, "fix": fix})
+    # 1. elevated
+    if IS_WIN:
+        try:
+            admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            admin = False
+        if admin:
+            add("warn", "AIOS is running as Administrator", "Files it creates may not be writable from a normal prompt later.",
+                "Close it and start python aios.py from a normal (non-elevated) terminal.")
+        if re.search(r"onedrive", ROOT, re.I):
+            add("warn", "AIOS folder is inside OneDrive", "OneDrive locks files while syncing; git and the compiler fail at random, and model files get uploaded.",
+                "Move the folder outside OneDrive (e.g. C:\\AIOS) or exclude llama.cpp, bin and models from sync.")
+    else:
+        if os.geteuid() == 0 and not os.path.exists("/.dockerenv") and os.environ.get("SUDO_USER"):
+            add("block", "AIOS was started with sudo", "Everything it writes becomes root-owned and later runs as your user fail with 'Permission denied'.",
+                f"Stop it and run:  python3 aios.py   as {os.environ.get('SUDO_USER')} (no sudo). The build asks for sudo itself only for apt.")
+        elif os.geteuid() != 0:
+            me = os.geteuid()
+            foreign = None
+            for base in (ROOT,):
+                for dp, dn, fn in os.walk(base):
+                    if os.path.basename(dp) in ("models",):
+                        dn[:] = []
+                        continue
+                    for n in dn + fn:
+                        try:
+                            if os.lstat(os.path.join(dp, n)).st_uid != me:
+                                foreign = os.path.join(dp, n); break
+                        except OSError:
+                            pass
+                    if foreign:
+                        break
+            if foreign:
+                import pwd
+                u = pwd.getpwuid(me).pw_name
+                add("block", "Some AIOS files belong to another user", f"{foreign} is not owned by {u} - usually left behind by a run with sudo. git fetch and the build will fail with 'cannot lock ref ... Permission denied'.",
+                    f"sudo chown -R {u}: {_quote_sh(ROOT)}")
+    # 2. writable + disk
+    if not os.access(ROOT, os.W_OK):
+        add("block", "AIOS folder is not writable", ROOT, "Fix the folder permissions or move AIOS to a folder you own.")
+    free = free_disk_gb(ROOT)
+    if free is not None and free < 12:
+        add("warn" if free >= 6 else "block", f"Only {free:.0f} GB free in the AIOS folder", "A CUDA build needs about 8 GB (toolkit excluded); models are 15-110 GB each.", "Free space or move AIOS / the models folder to a bigger disk.")
+    mfree = free_disk_gb(MODEL_DIR)
+    if mfree is not None and mfree < 25:
+        add("warn", f"Only {mfree:.0f} GB free in the models folder", MODEL_DIR, "Point 'Models folder' at a bigger disk before downloading.")
+    # 3. tools + drivers
+    if not which("git"):
+        add("warn", "git not found", "", "The build script installs it (winget / apt).")
+    hw = detect_all()
+    nv = [g for g in hw["gpus"] if g["vendor"] == "nvidia"]
+    if nv:
+        caps = {g.get("compute_cap") for g in nv}
+        if "12.0" in caps:
+            nvcc = (hw["toolchain"].get("nvcc") or {}).get("version") or ""
+            m = re.match(r"(\d+)\.(\d+)", nvcc)
+            if m and (int(m.group(1)), int(m.group(2))) < (12, 8):
+                add("warn", f"CUDA toolkit {nvcc} is too old for RTX 50-series", "sm_120 needs CUDA 12.8 or newer.", "The build script upgrades it.")
+        widths = [g.get("pcie_width") for g in nv if g.get("pcie_width")]
+        if widths and any(w in ("1", "2") for w in widths):
+            add("warn", "A card is running at PCIe x1/x2", "Model loading and split models will be slow on that card.", "Reseat the card / riser, check the slot's BIOS bifurcation setting.")
+    elif not hw["gpus"]:
+        add("warn", "No GPU detected", "Builds will be CPU-only.", "Install the GPU driver (nvidia-smi / Intel / AMD) and click Re-detect.")
+    intel = [g for g in hw["gpus"] if g["vendor"] == "intel" and not g.get("integrated")]
+    if intel and not IS_WIN and not which("clinfo"):
+        add("warn", "Intel compute runtime not installed", "Arc VRAM cannot be read and SYCL builds will fail.", "The build script adds ppa:kobuk-team/intel-graphics.")
+    amd = [g for g in hw["gpus"] if g["vendor"] == "amd" and not g.get("integrated")]
+    if amd and hw.get("backend") != "vulkan":
+        add("warn", "AMD cards run through Vulkan", "Pick the Vulkan backend for Radeon cards.", "")
+    # 4. ports
+    for name, opts in profiles_load().items():
+        if opts.get("host", "0.0.0.0") == "0.0.0.0" and not opts.get("api_key"):
+            add("warn", f"Profile '{name}' is open to the LAN without an API key", f"Anyone on the network can use port {opts.get('port', 8080)}.", "Add an API key to the profile, or bind it to 127.0.0.1.")
+    if not out:
+        add("ok", "All checks passed")
+    return {"checks": out, "blocked": any(c["level"] == "block" for c in out)}
+
+
 def free_disk_gb(path):
     try:
         return gb(shutil.disk_usage(path).free)
@@ -1763,7 +2214,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "AIOS/" + APP_VERSION
 
     def log_message(self, fmt, *args):  # quieter console
-        if "/api/jobs/" in (args[0] if args else "") or "/api/server/status" in (args[0] if args else ""):
+        if any(x in (args[0] if args else "") for x in ("/api/jobs/", "/api/server/status", "/api/telemetry", "/api/profiles ", "/api/profiles?")):
             return
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
@@ -1822,6 +2273,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"releases": rels if isinstance(rels, list) else [],
                                 "error": rels.get("error") if isinstance(rels, dict) else None,
                                 "releases_url": f"https://github.com/{LLAMA_REPO}/releases"})
+            elif p == "/api/profiles":
+                self.send_json(placement())
+            elif p == "/api/profiles/stream":
+                srv = POOL.get(q.get("name", [""])[0])
+                if not srv:
+                    return self.send_json({"error": "that profile has not been started from AIOS"}, 404)
+                off = int(q.get("offset", ["0"])[0])
+                self.sse_lines(lambda: srv.lines, lambda: not srv.running(), off)
+            elif p == "/api/telemetry":
+                self.send_json(telemetry())
+            elif p == "/api/preflight":
+                self.send_json(preflight())
             elif p == "/api/catalog":
                 hw = detect_all(q.get("backend", [None])[0], gpu_selection_arg=q.get("gpus", [None])[0])
                 ctx = int(q.get("ctx", ["32768"])[0]); kv = q.get("kv", ["q8_0"])[0]; prio = q.get("priority", ["speed"])[0]
@@ -2037,12 +2500,45 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/server/stop":
                 SERVER.stop()
                 self.send_json(SERVER.status())
+            elif p == "/api/profiles/save":
+                name = profile_save(body.get("name"), body.get("opts") or {})
+                self.send_json({"ok": True, "name": name})
+            elif p == "/api/profiles/delete":
+                name = safe_name(body.get("name"))
+                srv = POOL.get(name)
+                if srv and srv.running():
+                    return self.send_json({"error": "stop the profile first"}, 409)
+                if service_state(name)["installed"]:
+                    return self.send_json({"error": "turn off 'start on boot' for this profile first"}, 409)
+                st = load_state()
+                st.setdefault("profiles_removed", {})[name + "@" + time.strftime("%Y%m%d-%H%M%S")] = st.get("profiles", {}).pop(name, None)
+                save_state(st); POOL.pop(name, None)
+                self.send_json({"ok": True, "note": "kept under profiles_removed in aios-state.json"})
+            elif p == "/api/profiles/start":
+                self.send_json(profile_start(safe_name(body.get("name"))))
+            elif p == "/api/profiles/stop":
+                srv = POOL.get(safe_name(body.get("name")))
+                if srv:
+                    srv.stop()
+                self.send_json({"ok": True})
+            elif p == "/api/profiles/plan":
+                name = safe_name(body.get("name"))
+                hw, entry, args, env = profile_plan(name, profiles_load()[name])
+                self.send_json({"args": args, "env": env, "gpus": [g["index"] for g in hw.get("compute_gpus") or []]})
+            elif p == "/api/profiles/autostart":
+                self.send_json(service_set(body.get("name"), bool(body.get("enable"))))
+            elif p == "/api/power":
+                self.send_json(power_cap(body.get("index"), body.get("watts")))
             elif p == "/api/server/chat":
                 # proxy a single non-streaming chat completion so the UI can test the endpoint
-                url = f"http://127.0.0.1:{SERVER.port}/v1/chat/completions"
+                tsrv = POOL.get(body.get("profile") or "") or SERVER
+                url = f"http://127.0.0.1:{tsrv.port}/v1/chat/completions"
                 data = json.dumps({"messages": [{"role": "user", "content": body.get("prompt", "Say hello.")}],
                                    "max_tokens": int(body.get("max_tokens", 256)), "stream": False}).encode()
-                req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+                hdrs = {"Content-Type": "application/json"}
+                if "--api-key" in tsrv.args:
+                    hdrs["Authorization"] = "Bearer " + tsrv.args[tsrv.args.index("--api-key") + 1]
+                req = urllib.request.Request(url, data=data, headers=hdrs)
                 t0 = time.time()
                 with urllib.request.urlopen(req, timeout=300) as r:
                     res = json.load(r)
@@ -2067,7 +2563,7 @@ class Handler(BaseHTTPRequestHandler):
 # ---------------------------------------------------------------------------
 EMBEDDED_SCRIPTS = {
     'build-llama.ps1': r"""#Requires -Version 5.1
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 <#
 .SYNOPSIS
   Build llama.cpp from source on Windows, tuned to the detected CPU / RAM / GPU(s).
@@ -2433,14 +2929,23 @@ if ($Backend -eq 'sycl') {
 # ---------------------------------------------------------------------------
 Write-Step 'Fetching llama.cpp source'
 if (-not (Test-Path (Join-Path $SrcDir '.git'))) {
-    Invoke-Native { git clone --progress https://github.com/ggml-org/llama.cpp.git $SrcDir } | Out-Host
+    Invoke-Native { git clone --progress --single-branch --branch master https://github.com/ggml-org/llama.cpp.git $SrcDir } | Out-Host
 }
 Push-Location $SrcDir
 try {
-    if (Test-Path '.git\shallow') { Write-Info 'Un-shallowing clone'; Invoke-Native { git fetch --unshallow } | Out-Host }
-    Invoke-Native { git fetch --tags origin } | Out-Host
-    Invoke-Native { git checkout -q $Branch } | Out-Host
-    Invoke-Native { git reset -q --hard "origin/$Branch" } -IgnoreExit | Out-Null   # fails harmlessly for tags/commits
+    if (Test-Path '.git\shallow') { Write-Info 'Un-shallowing clone'; Invoke-Native { git fetch --unshallow origin master } | Out-Host }
+    # Fetch only master + release tags (+ the requested branch), not every contributor branch in the repo
+    Invoke-Native { git config remote.origin.fetch '+refs/heads/master:refs/remotes/origin/master' } | Out-Null
+    Invoke-Native { git fetch --tags --force origin } | Out-Host
+    $isTag = $false; $isCommit = $false
+    Invoke-Native { git rev-parse -q --verify "refs/tags/$Branch" } -IgnoreExit | Out-Null; if ($LASTEXITCODE -eq 0) { $isTag = $true }
+    if (-not $isTag -and $Branch -ne 'master') {
+        Invoke-Native { git cat-file -e "$Branch^{commit}" } -IgnoreExit | Out-Null; if ($LASTEXITCODE -eq 0) { $isCommit = $true }
+        if (-not $isCommit) { Invoke-Native { git fetch origin "+refs/heads/${Branch}:refs/remotes/origin/$Branch" } | Out-Host }
+    }
+    Invoke-Native { git rev-parse -q --verify "refs/remotes/origin/$Branch" } -IgnoreExit | Out-Null
+    if ($LASTEXITCODE -eq 0 -and -not $isTag) { Invoke-Native { git checkout -q -B $Branch "origin/$Branch" } | Out-Host }
+    else { Invoke-Native { git checkout -q --detach $Branch } | Out-Host }
     $commit = (Invoke-Native { git rev-parse --short HEAD }) -join ''
     $tag    = (Invoke-Native { git describe --tags --always } -IgnoreExit) -join ''
     Write-Info "llama.cpp $tag ($commit)"
@@ -2571,7 +3076,7 @@ Write-Host "`nDone. Binaries in $InstallDir" -ForegroundColor Green
 Write-Host "Next: .\run-qwen.ps1 to download + launch Qwen3.8-27B tuned for this machine." -ForegroundColor Green
 """,
     'build-llama.sh': r"""#!/usr/bin/env bash
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 # Build llama.cpp from source on Ubuntu (22.04 / 24.04 / 26.04), tuned to the
 # detected CPU / RAM / GPU(s).
 #
@@ -2778,14 +3283,34 @@ fi
 # 3. Source
 # ---------------------------------------------------------------------------
 step "Fetching llama.cpp source"
+# Preflight: a clone touched once by sudo/root has root-owned files and every later fetch fails with
+# "cannot lock ref ... Permission denied". Catch it here with the exact fix.
+if [[ -d "$SRC_DIR" && $EUID -ne 0 ]]; then
+  FOREIGN="$(find "$SRC_DIR" ! -user "$(id -un)" -print -quit 2>/dev/null || true)"
+  if [[ -n "$FOREIGN" ]]; then
+    echo "!! $FOREIGN is not owned by $(id -un) (the folder was probably built once with sudo)." >&2
+    echo "!! Fix:  sudo chown -R $(id -un):$(id -gn) \"$SCRIPT_DIR\"   then build again." >&2
+    exit 3
+  fi
+fi
 if [[ ! -d "$SRC_DIR/.git" ]]; then
-  git clone https://github.com/ggml-org/llama.cpp.git "$SRC_DIR"
+  git clone --single-branch --branch master https://github.com/ggml-org/llama.cpp.git "$SRC_DIR"
 fi
 pushd "$SRC_DIR" >/dev/null
-[[ -f .git/shallow ]] && { info "Un-shallowing clone"; git fetch --unshallow; }
-git fetch origin
-git checkout -q "$BRANCH"
-git reset -q --hard "origin/$BRANCH" 2>/dev/null || true
+[[ -f .git/shallow ]] && { info "Un-shallowing clone"; git fetch --unshallow origin master; }
+# Fetch only master + release tags (+ the requested branch), not every contributor branch in the repo
+git config remote.origin.fetch "+refs/heads/master:refs/remotes/origin/master"
+git fetch --tags --force origin
+if [[ "$BRANCH" != master ]] && ! git rev-parse -q --verify "refs/tags/$BRANCH" >/dev/null \
+   && ! git cat-file -e "$BRANCH^{commit}" 2>/dev/null; then
+  git fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
+    || { echo "!! '$BRANCH' is not a branch, tag or commit of ggml-org/llama.cpp" >&2; exit 4; }
+fi
+if git rev-parse -q --verify "refs/remotes/origin/$BRANCH" >/dev/null; then
+  git checkout -q -B "$BRANCH" "origin/$BRANCH"        # branch: follow the remote tip
+else
+  git checkout -q --detach "$BRANCH"                    # tag or commit
+fi
 COMMIT="$(git rev-parse --short HEAD)"
 TAG="$(git describe --tags --always 2>/dev/null)"
 info "llama.cpp $TAG ($COMMIT)"
@@ -2860,7 +3385,7 @@ printf '\n\033[1;32mDone. Binaries in %s\033[0m\n' "$INSTALL_DIR"
 printf '\033[1;32mNext: ./run-qwen.sh to download + launch Qwen3.8-27B tuned for this machine.\033[0m\n'
 """,
     'run-qwen.ps1': r"""#Requires -Version 5.1
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 <#
 .SYNOPSIS
   Download (if needed) and launch Qwen3.8-27B on llama-server, tuned for the
@@ -2997,7 +3522,7 @@ Write-Host "llama-server $($srvArgs -join ' ')" -ForegroundColor DarkGray
 & $server @srvArgs
 """,
     'run-qwen.sh': r"""#!/usr/bin/env bash
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 # Download (if needed) and launch Qwen3.8-27B on llama-server, tuned for the
 # detected GPUs. Defaults = "max decode speed" profile for 2x RTX 5060 Ti 16 GB.
 #
@@ -3264,6 +3789,23 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
 .info:hover::after,.info:focus::after{opacity:1;visibility:visible}
 .field:last-child .info::after,.tips-right .info::after{left:auto;right:0}
 @media (prefers-reduced-motion:reduce){.info::after{transition:none}}
+.cards5{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:.6rem;margin-top:.8rem}
+.gcard{border:1px solid var(--line);border-radius:8px;padding:.6rem .7rem;font-size:.82rem;display:flex;flex-direction:column;gap:.3rem;background:var(--surface)}
+.gcard .gt{font-weight:600;font-size:.86rem}
+.gcard .gm{color:var(--ink-2);font-variant-numeric:tabular-nums}
+.meter{height:7px;border-radius:4px;background:var(--surface-2);overflow:hidden;position:relative}
+.meter i{display:block;height:100%;background:var(--accent)}
+.meter b{position:absolute;top:0;height:100%;width:2px;background:var(--warn)}
+.gcard .chips{display:flex;flex-wrap:wrap;gap:.25rem;min-height:1.2rem}
+.chipp{font-size:.68rem;padding:.08rem .4rem;border-radius:4px;background:var(--surface-2);color:var(--ink-2)}
+.chipp.on{background:var(--ok-soft);color:var(--ok)}
+.capr{display:flex;gap:.3rem;align-items:center}
+.capr input{min-width:0;width:4.2rem;padding:.2rem .35rem;font-size:.8rem}
+.capr button{padding:.2rem .5rem;font-size:.75rem}
+.pf{border-left:3px solid var(--warn);background:var(--warn-soft);padding:.5rem .8rem;border-radius:0 6px 6px 0;margin-top:.6rem;font-size:.86rem}
+.pf.block{border-color:var(--crit);background:var(--crit-soft)}
+.pf code{display:block;margin-top:.3rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmdbox{background:var(--code-bg);color:var(--code-ink);border-radius:6px;padding:.6rem .8rem;margin-top:.5rem;font:.78rem/1.5 "IBM Plex Mono",monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .toast{position:fixed;bottom:1rem;right:1rem;background:var(--ink);color:var(--bg);padding:.6rem .9rem;border-radius:8px;font-size:.88rem;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:1}
 </style>
@@ -3287,6 +3829,7 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
       <div class="k" style="margin-top:1rem">Toolchain</div>
       <div class="tools" id="hw-tools"></div>
       <div class="note" id="hw-note"></div>
+      <div id="preflight"></div>
     </div>
     <div class="panel">
       <h2>Current build</h2>
@@ -3383,6 +3926,12 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
         <button class="btn primary" id="btn-start">Start server</button>
         <button class="btn danger" id="btn-stop" disabled>Stop</button>
       </div>
+      <div class="row">
+        <div class="field"><label>API key<i class="info" tabindex="0" data-tip="Optional. When set, llama-server is started with --api-key and every client (OpenCode, Open WebUI, agents) must send it as 'Authorization: Bearer KEY'. Use one whenever the server is bound to 0.0.0.0. Stored in aios-state.json on this machine."></i></label><input type="text" id="s-key" placeholder="none" autocomplete="off" spellcheck="false" style="min-width:12rem"></div>
+        <div class="field"><label>Model alias<i class="info" tabindex="0" data-tip="Optional short model id that /v1/models reports (--alias), e.g. coder or helpdesk. Agents then ask for that name instead of the GGUF path."></i></label><input type="text" id="s-alias" placeholder="file name" style="min-width:9rem"></div>
+        <div class="field"><label>Save these settings as profile<i class="info" tabindex="0" data-tip="A profile is a named, saved server: model, cards, port and every setting above. Profiles run side by side in panel 4 (each on its own cards and port) and can start at boot. Saving with an existing name updates that profile."></i></label>
+          <div style="display:flex;gap:.4rem"><input type="text" id="p-name" placeholder="e.g. coder" style="min-width:9rem"><button class="btn" id="p-save" type="button">Save profile</button></div></div>
+      </div>
       <div class="note mono" id="s-cmd"></div>
       <div class="panel" id="endpoint" hidden style="margin-top:.8rem;padding:.8rem 1rem;background:var(--surface-2)">
         <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap"><b>Access the running model</b><span class="pill" id="ep-scope"></span><span class="spacer"></span>
@@ -3406,9 +3955,20 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
       <div class="answer" id="answer" hidden></div>
     </section>
 
-    <!-- 4 benchmark -->
+    <!-- 4 profiles -->
     <section class="panel">
-      <h2><span class="n">4</span>Benchmark <span class="pill" id="pill-bench">idle</span></h2>
+      <h2><span class="n">4</span>Profiles &amp; cards <span class="pill" id="pill-prof">none</span></h2>
+      <div class="note">Run several models at once, each pinned to its own cards and port - for example a coding model on GPU 0-3 and a small helpdesk model on GPU 4. Set a server up in panel 3 (tick the cards it may use), save it as a profile, then start, stop or boot-enable it here. Panel 3 stays the place to try settings one at a time.</div>
+      <div id="prof-warn"></div>
+      <div class="cards5" id="tele"></div>
+      <div class="note" id="tele-total"></div>
+      <div class="tw"><table id="prof-table" hidden><thead><tr><th>Profile</th><th>Model</th><th>Cards</th><th class="num">Needs</th><th class="num">Port</th><th>State</th><th>Boot<i class="info" tabindex="0" data-tip="Start this profile when the machine boots, without AIOS running. Ubuntu: a systemd service (aios-NAME.service) that restarts on failure. Windows: a Scheduled Task (AIOS-NAME) that runs at sign-in. Needs administrator rights once; if AIOS lacks them it shows the commands to paste."></i></th><th></th></tr></thead><tbody></tbody></table></div>
+      <div id="prof-msg"></div>
+      <div class="log" id="log-prof" style="height:170px" hidden></div>
+    </section>
+    <!-- 5 benchmark -->
+    <section class="panel">
+      <h2><span class="n">5</span>Benchmark <span class="pill" id="pill-bench">idle</span></h2>
       <div class="note">Finds the fastest settings for <b>this machine</b> and the detected cards (all cards in parallel when there is more than one), then runs the prompts streamers use to compare models - Browser OS, a browser game, a voxel world, the classic set - with speed numbers, a live render of each result and a 1-10 score from a judge model.</div>
       <div class="row">
         <div class="field" style="flex:1"><label>Model to benchmark<i class="info" tabindex="0" data-tip="A GGUF from the models folder. MoE models that are bigger than VRAM are tried with experts in RAM (--n-cpu-moe)."></i></label><select id="b-model" style="min-width:20rem"></select></div>
@@ -3445,7 +4005,7 @@ textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-rad
     </section>
     <!-- 5 observe -->
     <section class="panel">
-      <h2><span class="n">5</span>Observe <span class="pill" id="pill-obs">checking</span></h2>
+      <h2><span class="n">6</span>Observe <span class="pill" id="pill-obs">checking</span></h2>
       <div class="note">The <b>Local Inference Observatory</b> (serve.py, port 9111) watches every OpenAI-compatible server on your network and keeps history in SQLite. AIOS starts and stops it here, registers each llama-server it launches as a target (same target id on restarts, so history accumulates; the benchmark's temporary server shows up as <em>bench</em>), and shows the fleet below.</div>
       <div class="row" style="align-items:flex-end">
         <div class="field" style="flex:1"><label>serve.py path<i class="info" tabindex="0" data-tip="Where the Observatory's serve.py lives. Auto-detected at C:\local-inference-observatory\observatory\serve.py; set it here if you keep it elsewhere (also AIOS_OBSERVATORY env)."></i></label><input type="text" id="obs-path" spellcheck="false" style="min-width:24rem"></div>
@@ -3719,7 +4279,7 @@ async function loadLocal(){
 }
 
 /* ---------- server ---------- */
-function serveOpts(){return{backend:HW?HW.backend:'',gpus:selectedGpus(),model:$('#model-file').value,mmproj:$('#mmproj-file').value,draft:$('#s-draft').value,ctx:$('#s-ctx').value,kv:$('#s-kv').value,split:$('#s-split').value,ngl:$('#s-ngl').value,parallel:$('#s-par').value,mtp:$('#s-mtp').checked,ub:$('#s-ub').value,fa:$('#s-fa').value,ncmoe:$('#s-ncmoe').value,spec:$('#s-spec').value,port:$('#s-port').value,host:$('#s-host').value,extra:$('#s-extra').value,repo:$('#repo').value.trim()};}
+function serveOpts(){return{api_key:$('#s-key').value.trim(),alias:$('#s-alias').value.trim(),backend:HW?HW.backend:'',gpus:selectedGpus(),model:$('#model-file').value,mmproj:$('#mmproj-file').value,draft:$('#s-draft').value,ctx:$('#s-ctx').value,kv:$('#s-kv').value,split:$('#s-split').value,ngl:$('#s-ngl').value,parallel:$('#s-par').value,mtp:$('#s-mtp').checked,ub:$('#s-ub').value,fa:$('#s-fa').value,ncmoe:$('#s-ncmoe').value,spec:$('#s-spec').value,port:$('#s-port').value,host:$('#s-host').value,extra:$('#s-extra').value,repo:$('#repo').value.trim()};}
 let cmdTimer;
 function updateCmd(){clearTimeout(cmdTimer);cmdTimer=setTimeout(async()=>{const o=serveOpts();if(!o.model){$('#s-cmd').textContent='';return;}
   const q=new URLSearchParams({...o,mtp:o.mtp?'1':'0'});try{const j=await api('/api/server/args?'+q);const envs=Object.entries(j.env||{}).map(([k,v])=>`${k}=${v}`).join(' ');$('#s-cmd').textContent=(envs?envs+' ':'')+'llama-server '+j.args.map(a=>/\s/.test(a)?JSON.stringify(a):a).join(' ');}catch{}},250);}
@@ -3828,6 +4388,77 @@ $('#ctx').onchange=$('#kv').onchange=$('#prio').onchange=()=>{loadCatalog();if(Q
 ['#model-file','#mmproj-file','#s-draft','#s-ctx','#s-kv','#s-split','#s-ngl','#s-par','#s-mtp','#s-ub','#s-fa','#s-ncmoe','#s-spec','#s-port','#s-host','#s-extra'].forEach(s=>{$(s).addEventListener('input',updateCmd);$(s).addEventListener('change',updateCmd);});
 $('#btn-models-dir').onclick=async()=>{try{await post('/api/models/dir',{dir:$('#models-dir').value});await loadLocal();toast('Models folder set');}catch(e){toast(e.message);}};
 $('#models-dir').addEventListener('keydown',e=>{if(e.key==='Enter')$('#btn-models-dir').click();});
+/* ---------- 1.0: profiles, cards, preflight ---------- */
+let PROF=null, profStream=null, LOADED=null;
+async function loadPreflight(){
+  try{const j=await api('/api/preflight');
+    $('#preflight').innerHTML=j.checks.filter(c=>c.level!=='ok').map(c=>`<div class="pf ${c.level}"><b>${esc(c.title)}</b>${c.detail?'<br>'+esc(c.detail):''}${c.fix?`<code>${esc(c.fix)}</code>`:''}</div>`).join('');
+  }catch(e){}
+}
+function teleCard(c,plan){
+  const pct=c.mem_total_gb?Math.min(100,100*c.mem_used_gb/c.mem_total_gb):0;
+  const planPct=plan&&c.mem_total_gb?Math.min(100,100*plan.planned_gb/c.mem_total_gb):null;
+  const chips=plan?plan.profiles.map(p=>`<span class="chipp ${p.active?'on':''}">${esc(p.name)}</span>`).join(''):'';
+  const cap=c.can_cap?`<div class="capr"><input type="number" min="${c.power_min_w||50}" max="${c.power_max_w||300}" step="5" value="${Math.round(c.power_limit_w||0)}" aria-label="Power limit in watts for GPU ${c.index}"><span>W</span><button class="btn" data-cap="${c.index}">Set cap</button></div>`:'';
+  return `<div class="gcard"><div class="gt">GPU${c.index} · ${esc(c.name.replace('NVIDIA GeForce ','').replace('Intel(R) Arc(TM) ','Arc ').replace(' Graphics',''))}</div>
+    <div class="meter" title="VRAM in use; the marker is what active profiles plan to use"><i style="width:${pct}%"></i>${planPct!=null&&plan.planned_gb?`<b style="left:${planPct}%"></b>`:''}</div>
+    <div class="gm">${c.mem_total_gb?`${c.mem_used_gb??'?'} / ${c.mem_total_gb} GB`:'VRAM n/a'}${plan&&plan.planned_gb?` · plan ${plan.planned_gb} GB`:''}</div>
+    <div class="gm">${c.util!=null?c.util+'% load':'load n/a'}${c.temp_c!=null?' · '+c.temp_c+'°C':''}${c.power_w!=null?' · '+Math.round(c.power_w)+' W':''}${c.power_limit_w?' / '+Math.round(c.power_limit_w)+' W':''}</div>
+    <div class="chips">${chips||'<span class="chipp">free</span>'}</div>${cap}</div>`;
+}
+async function loadTele(){
+  try{const t=await api('/api/telemetry');const plans={};(PROF?PROF.cards:[]).forEach(c=>plans[c.index]=c);
+    if(document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#tele'))return;   // don't redraw while typing a cap
+    let cards=t.cards;
+    if(!cards.length&&PROF)cards=PROF.cards.map(c=>({index:c.index,name:c.name,mem_total_gb:c.vram_gb,mem_used_gb:null,util:null,temp_c:null,power_w:null,can_cap:false}));
+    $('#tele').innerHTML=cards.map(c=>teleCard(c,plans[c.index])).join('');
+    $('#tele-total').textContent=t.total_power_w?`All cards together: ${t.total_power_w} W right now.`:'';
+    $('#tele').querySelectorAll('button[data-cap]').forEach(b=>b.onclick=async()=>{const w=b.parentElement.querySelector('input').value;
+      try{const r=await post('/api/power',{index:+b.dataset.cap,watts:+w});profMsg(r.ok?esc(r.message)+' '+esc(r.note||''):esc(r.message),r.ok?null:[r.command]);}catch(e){toast(e.message);}});
+  }catch(e){}
+}
+function profMsg(html,cmds){$('#prof-msg').innerHTML=html?`<div class="note">${html}</div>${cmds&&cmds.length?`<div class="cmdbox">${cmds.map(esc).join('\n')}</div>`:''}`:'';}
+async function loadProfiles(){
+  try{PROF=await api('/api/profiles');}catch(e){return;}
+  const rows=PROF.profiles, tb=$('#prof-table tbody');
+  $('#prof-table').hidden=!rows.length;
+  const up=rows.filter(r=>r.status.running||r.status.state.startsWith('service')).length;
+  setPill('#pill-prof',rows.length?`${up} of ${rows.length} running`:'none',up?'ok':'');
+  $('#prof-warn').innerHTML=PROF.warnings.map(w=>`<div class="pf">${esc(w)}</div>`).join('');
+  tb.innerHTML=rows.map(r=>{const st=r.status.state, run=r.status.running, svc=st.startsWith('service');
+    const cls=st==='ready'||st==='service'?'ok':run||svc?'busy warn':st==='port-in-use'?'crit':'';
+    const label={service:'ready (boot service)','service-loading':'loading (boot service)','port-in-use':'port taken'}[st]||st;
+    return `<tr><td><b>${esc(r.name)}</b>${r.has_key?' <span class="tag">key</span>':''}</td>
+      <td title="${esc(r.opts.model||'')}">${esc(r.model_name)}${r.model_missing?' <span class="tag" style="color:var(--crit)">file missing</span>':''}<br><span style="color:var(--muted);font-size:.78rem">ctx ${r.opts.ctx||65536} · ${esc(r.opts.kv||'q8_0')} · ${r.opts.parallel||1} slot${(r.opts.parallel||1)>1?'s':''}</span></td>
+      <td>${r.gpu_ids.length?r.gpu_ids.map(i=>'GPU'+i).join(' '):'cpu'}</td>
+      <td class="num">${r.need_gb} GB${r.fits===false?' <span class="tag" style="color:var(--crit)">over</span>':''}</td>
+      <td class="num">${r.opts.port}</td><td><span class="pill ${cls}">${esc(label)}</span></td>
+      <td><label class="chk" style="padding:0"><input type="checkbox" data-boot="${esc(r.name)}" ${r.service.installed?'checked':''} aria-label="Start ${esc(r.name)} at boot"> boot</label></td>
+      <td style="white-space:nowrap">${run?`<button class="btn danger" data-stop="${esc(r.name)}">Stop</button> <button class="btn" data-log="${esc(r.name)}">Log</button>`:svc?'<span style="color:var(--muted);font-size:.8rem">managed by the boot service</span>':`<button class="btn primary" data-start="${esc(r.name)}">Start</button>`}
+        <button class="btn" data-load="${esc(r.name)}" title="Copy this profile's settings into panel 3 to edit them">Edit</button>
+        ${!run&&!svc?`<button class="btn" data-del="${esc(r.name)}">Remove</button>`:''}</td></tr>`;}).join('');
+  tb.querySelectorAll('[data-start]').forEach(b=>b.onclick=async()=>{b.disabled=true;profMsg('');try{await post('/api/profiles/start',{name:b.dataset.start});showProfLog(b.dataset.start);}catch(e){profMsg(esc(e.message).replace(/\n/g,'<br>'));}loadProfiles();});
+  tb.querySelectorAll('[data-stop]').forEach(b=>b.onclick=async()=>{await post('/api/profiles/stop',{name:b.dataset.stop});loadProfiles();});
+  tb.querySelectorAll('[data-log]').forEach(b=>b.onclick=()=>showProfLog(b.dataset.log));
+  tb.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{if(b.dataset.armed){try{await post('/api/profiles/delete',{name:b.dataset.del});}catch(e){profMsg(esc(e.message));}loadProfiles();}else{b.dataset.armed='1';b.textContent='Click again to remove';setTimeout(()=>{b.dataset.armed='';b.textContent='Remove';},4000);}});
+  tb.querySelectorAll('[data-load]').forEach(b=>b.onclick=()=>{const r=rows.find(x=>x.name===b.dataset.load);applyProfile(r);});
+  tb.querySelectorAll('[data-boot]').forEach(c=>c.onchange=async()=>{c.disabled=true;try{const r=await post('/api/profiles/autostart',{name:c.dataset.boot,enable:c.checked});
+      profMsg(esc(r.message)+' '+esc(r.note||''),r.ok?null:r.commands);}catch(e){profMsg(esc(e.message));}loadProfiles();});
+  loadTele();
+}
+function showProfLog(name){const el=$('#log-prof');el.hidden=false;el.innerHTML='';if(profStream)profStream.close();profStream=stream('/api/profiles/stream?name='+encodeURIComponent(name),el,()=>loadProfiles());}
+function applyProfile(r){const o=r.opts;const map={ctx:'#s-ctx',kv:'#s-kv',split:'#s-split',ngl:'#s-ngl',parallel:'#s-par',port:'#s-port',host:'#s-host',extra:'#s-extra',ub:'#s-ub',fa:'#s-fa',ncmoe:'#s-ncmoe',spec:'#s-spec',alias:'#s-alias',model:'#model-file',mmproj:'#mmproj-file',draft:'#s-draft'};
+  for(const [k,id] of Object.entries(map)){const el=$(id);if(el&&o[k]!=null)el.value=o[k];}
+  if(o.mtp!=null)$('#s-mtp').checked=!!o.mtp;if(o.repo)$('#repo').value=o.repo;
+  const want=o.gpus?String(o.gpus).split(',').map(x=>x.trim()):null;document.querySelectorAll('#s-gpus input[type=checkbox]').forEach(c=>{c.checked=!want||want.includes(c.value);});
+  LOADED=r.name;$('#p-name').value=r.name;$('#s-key').value='';$('#s-key').placeholder=r.has_key?'(unchanged - type to replace)':'none';
+  updateCmd();toast(`Profile "${r.name}" loaded into panel 3 - change what you need and Save profile`);$('#s-ctx').scrollIntoView({behavior:'smooth',block:'center'});}
+async function saveProfile(){const name=$('#p-name').value.trim();if(!name)return toast('Give the profile a name');
+  const o=serveOpts();if(!o.model)return toast('Pick a model file first');
+  if(!o.api_key&&PROF){const ex=PROF.profiles.find(p=>p.name===name.toLowerCase())||PROF.profiles.find(p=>p.name===LOADED);if(ex&&ex.has_key)o.api_key='__keep__:'+ex.name;}
+  try{await post('/api/profiles/save',{name,opts:o});toast(`Profile "${name}" saved`);loadProfiles();}catch(e){toast(e.message);}}
+$('#p-save').onclick=saveProfile;['#s-key','#s-alias'].forEach(i=>$(i).addEventListener('input',updateCmd));
+loadPreflight();loadProfiles();setInterval(loadProfiles,5000);setInterval(loadTele,2500);
 $('#btn-start').onclick=startServer;$('#btn-stop').onclick=()=>post('/api/server/stop');$('#btn-test').onclick=testPrompt;
 
 (async()=>{
@@ -3910,11 +4541,16 @@ def main():
         except Exception:
             pass
     try:
+        import signal
+        signal.signal(signal.SIGTERM, lambda *_: (stop_all(), os._exit(0)))   # kill / service stop: take the llama-servers down too
+    except Exception:
+        pass
+    try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        SERVER.stop()
+        stop_all()
 
 
 if __name__ == "__main__":

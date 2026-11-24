@@ -1,5 +1,5 @@
 ﻿#Requires -Version 5.1
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 <#
 .SYNOPSIS
   Build llama.cpp from source on Windows, tuned to the detected CPU / RAM / GPU(s).
@@ -365,14 +365,23 @@ if ($Backend -eq 'sycl') {
 # ---------------------------------------------------------------------------
 Write-Step 'Fetching llama.cpp source'
 if (-not (Test-Path (Join-Path $SrcDir '.git'))) {
-    Invoke-Native { git clone --progress https://github.com/ggml-org/llama.cpp.git $SrcDir } | Out-Host
+    Invoke-Native { git clone --progress --single-branch --branch master https://github.com/ggml-org/llama.cpp.git $SrcDir } | Out-Host
 }
 Push-Location $SrcDir
 try {
-    if (Test-Path '.git\shallow') { Write-Info 'Un-shallowing clone'; Invoke-Native { git fetch --unshallow } | Out-Host }
-    Invoke-Native { git fetch --tags origin } | Out-Host
-    Invoke-Native { git checkout -q $Branch } | Out-Host
-    Invoke-Native { git reset -q --hard "origin/$Branch" } -IgnoreExit | Out-Null   # fails harmlessly for tags/commits
+    if (Test-Path '.git\shallow') { Write-Info 'Un-shallowing clone'; Invoke-Native { git fetch --unshallow origin master } | Out-Host }
+    # Fetch only master + release tags (+ the requested branch), not every contributor branch in the repo
+    Invoke-Native { git config remote.origin.fetch '+refs/heads/master:refs/remotes/origin/master' } | Out-Null
+    Invoke-Native { git fetch --tags --force origin } | Out-Host
+    $isTag = $false; $isCommit = $false
+    Invoke-Native { git rev-parse -q --verify "refs/tags/$Branch" } -IgnoreExit | Out-Null; if ($LASTEXITCODE -eq 0) { $isTag = $true }
+    if (-not $isTag -and $Branch -ne 'master') {
+        Invoke-Native { git cat-file -e "$Branch^{commit}" } -IgnoreExit | Out-Null; if ($LASTEXITCODE -eq 0) { $isCommit = $true }
+        if (-not $isCommit) { Invoke-Native { git fetch origin "+refs/heads/${Branch}:refs/remotes/origin/$Branch" } | Out-Host }
+    }
+    Invoke-Native { git rev-parse -q --verify "refs/remotes/origin/$Branch" } -IgnoreExit | Out-Null
+    if ($LASTEXITCODE -eq 0 -and -not $isTag) { Invoke-Native { git checkout -q -B $Branch "origin/$Branch" } | Out-Host }
+    else { Invoke-Native { git checkout -q --detach $Branch } | Out-Host }
     $commit = (Invoke-Native { git rev-parse --short HEAD }) -join ''
     $tag    = (Invoke-Native { git describe --tags --always } -IgnoreExit) -join ''
     Write-Info "llama.cpp $tag ($commit)"

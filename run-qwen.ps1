@@ -1,5 +1,5 @@
 ﻿#Requires -Version 5.1
-# aios-scripts-version: 6
+# aios-scripts-version: 7
 <#
 .SYNOPSIS
   Download (if needed) and launch Qwen3.8-27B on llama-server, tuned for the
