@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 SCRIPTS_VERSION = 7   # bump when the embedded build/launch scripts change
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR = os.path.join(ROOT, "bin")
@@ -323,6 +323,52 @@ def build_info():
     server = os.path.join(BIN_DIR, "llama-server" + EXE)
     return {"present": os.path.exists(server), "server_path": server, "info": info,
             "mtime": os.path.getmtime(server) if os.path.exists(server) else None}
+
+
+_server_help_cache = {"key": None, "text": ""}
+
+
+def server_help_text():
+    """--help of the built llama-server, cached until the binary changes ('' when it cannot be read).
+    llama.cpp renames and removes flags between releases; asking the build beats hard-coding one spelling."""
+    exe = os.path.join(BIN_DIR, "llama-server" + EXE)
+    try:
+        key = (exe, os.path.getmtime(exe))
+    except OSError:
+        return ""
+    if _server_help_cache["key"] != key:
+        text = ""
+        envs = [None]
+        if ((build_info().get("info") or {}).get("backend") == "sycl"):
+            envs.append({**os.environ, **oneapi_env()})   # a SYCL build cannot even print --help without oneAPI on PATH
+        for env in envs:
+            try:
+                p = subprocess.run([exe, "--help"], capture_output=True, text=True, errors="replace", timeout=30, env=env)
+                text = (p.stdout or "") + (p.stderr or "")
+            except Exception:
+                text = ""
+            if "--" in text:
+                break
+        _server_help_cache.update(key=key, text=text if "--" in text else "")
+    return _server_help_cache["text"]
+
+
+def plain_draft_kind():
+    """--spec-type value for a separate small draft model. llama.cpp renamed it from 'draft' to 'draft-simple';
+    the build's own --help decides, and an unreadable --help means the current name."""
+    m = re.search(r"--spec-type[ \t]+\[?([a-z0-9,|\-]+)\]?", server_help_text())
+    types = [t for t in re.split(r"[,|]", m.group(1)) if t] if m else []
+    if "draft" in types and "draft-simple" not in types:
+        return "draft"
+    return "draft-simple"
+
+
+def server_has_flag(flag, default=False):
+    """Does this llama-server still list a flag in --help? Unknown (no build, unreadable help) -> default."""
+    text = server_help_text()
+    if not text:
+        return default
+    return re.search(r"(^|[\s,])" + re.escape(flag) + r"([\s,=]|$)", text, re.M) is not None
 
 
 def compute_gpus(gpus, backend):
@@ -706,7 +752,9 @@ def server_args(hw, entry, model_path, opts):
          "-t", str(cores),
          "--host", opts.get("host") or "0.0.0.0", "--port", str(opts.get("port") or 8080), "--metrics"]
     if moe:
-        a += ["--cache-reuse", "256", "--defrag-thold", "0.1"]   # MoE serving: reuse prompt prefixes across slots, keep KV compact
+        a += ["--cache-reuse", "256"]                            # MoE serving: reuse prompt prefixes across slots
+        if server_has_flag("--defrag-thold"):
+            a += ["--defrag-thold", "0.1"]                       # keep KV compact (flag removed from newer llama.cpp: only where the build has it)
     if ncmoe > 0:
         a += ["--n-cpu-moe", str(ncmoe)]                         # experts of the first N layers stay in system RAM
     # Load mode (llama.cpp replaced --no-mmap with -lm/--load-mode: auto|none|mmap|mlock|mmap+mlock|dio).
@@ -736,6 +784,8 @@ def server_args(hw, entry, model_path, opts):
     elif spec == "draft" and draft and os.path.exists(draft):
         # separate MTP/draft GGUF (-md). spec_kind: 'draft-mtp' for an MTP head file, plain 'draft' for a small draft model
         kind = opts.get("spec_kind") or ("draft-mtp" if re.search(r"mtp", os.path.basename(draft), re.I) else "draft")
+        if kind in ("draft", "draft-simple"):
+            kind = plain_draft_kind()                            # the plain type was renamed; saved profiles may hold either name
         a += ["-md", draft, "-ngld", "99", "--spec-type", kind, "--spec-draft-n-max", "4" if kind == "draft-mtp" else "8"]
     elif spec == "ngram":
         a += ["--spec-type", "ngram-simple", "--spec-draft-n-max", "16"]   # draft-model-free lookup decoding: helps repetitive code/agent output
@@ -1374,8 +1424,9 @@ def job_bench(job, body):
         if entry.get("mtp"):
             cands.append(("mtp", {}))
         if draft and os.path.exists(draft):
-            cands.append(("draft", {"draft": draft, "spec_kind": "draft-mtp" if re.search(r"mtp", os.path.basename(draft), re.I) else "draft"}))
-            cands.append(("draft-alt", {"draft": draft, "spec_kind": "draft" if re.search(r"mtp", os.path.basename(draft), re.I) else "draft-mtp"}))
+            plain = plain_draft_kind()
+            cands.append(("draft", {"draft": draft, "spec_kind": "draft-mtp" if re.search(r"mtp", os.path.basename(draft), re.I) else plain}))
+            cands.append(("draft-alt", {"draft": draft, "spec_kind": plain if re.search(r"mtp", os.path.basename(draft), re.I) else "draft-mtp"}))
         cands.append(("ngram", {}))
         job.log(f"== Speculative decoding: {', '.join(c[0] for c in cands)}")
         if SERVER.running():
