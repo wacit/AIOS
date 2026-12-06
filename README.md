@@ -66,6 +66,12 @@ Upgrading from 0.5: the last-used Serve settings become profile `default`; the o
 
 Not yet verified on real hardware: systemd / Scheduled Task installation, live power caps, Intel / AMD sysfs telemetry.
 
+**1.0.1 - flag names follow the build.** llama.cpp renamed the plain draft speculative type from `draft` to
+`draft-simple` and removed `--defrag-thold`; on current builds 1.0.0 could not start any MoE model or any
+separate plain draft model. AIOS now reads `llama-server --help` and uses the names that build lists, on old
+and new builds alike. Boot-service launchers made before 1.0.1 keep the old flags until the service is
+switched off and on again.
+
 ## What the build does and why
 
 * **`CMAKE_CUDA_ARCHITECTURES` from `nvidia-smi compute_cap`** - RTX 5060 Ti is compute 12.0, so `120`.
@@ -190,7 +196,8 @@ Only the 16 full layers hold KV cache, so context is cheap: about **64 KB/token 
 * Results live in `bench-results.json`; "Use these settings" fills section 3. The running llama-server is stopped
   during the slot test and the prompt suite.
 * Serve section gained Micro-batch (`-ub`), Flash attn (`-fa`), Experts on CPU (`--n-cpu-moe`) and Speculative
-  (MTP / n-gram / none). MoE models get `--cache-reuse 256 --defrag-thold 0.1` and `-ub 1024` by default; the
+  (MTP / n-gram / none). MoE models get `--cache-reuse 256` and `-ub 1024` by default (plus `--defrag-thold 0.1` where the llama.cpp
+  build still has that flag, see 1.0.1); the
   recommender marks MoE quants that fit with experts in RAM and uses a 0.90 VRAM factor on SYCL.
 
 ## Models folder and downloads

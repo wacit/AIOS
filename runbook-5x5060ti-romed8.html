@@ -228,13 +228,13 @@ nvidia-smi --query-gpu=compute_cap --format=csv     <span class="c">&lt;- 12.0 x
 <p>For Qwen3.6‑35B‑A3B tick only the cards the GPU‑count stage recommends (two for Q4, three for Q8), split <b>layer</b>, GPU layers 999, KV <b>q8_0</b>, flash attention on, micro‑batch 1024, slots as the benchmark suggests (4 for agent fan‑out), Speculative <b>draft GGUF</b> with the MTP file selected. The remaining cards are free for Mode B.</p>
 <pre><code>CUDA_VISIBLE_DEVICES=0,1 llama-server -m models\Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf --jinja -c 65536 -fa on
   --cache-type-k q8_0 --cache-type-v q8_0 -b 2048 -ub 1024 -t 24 --host 0.0.0.0 --port 8080 --metrics
-  --cache-reuse 256 --defrag-thold 0.1 --load-mode none -ngl 999 -sm layer -mg 0 --parallel 4
+  --cache-reuse 256 --load-mode none -ngl 999 -sm layer -mg 0 --parallel 4
   -md models\Qwen3.6-35B-A3B-MTP-Q8_0.gguf -ngld 99 --spec-type draft-mtp --spec-draft-n-max 4</code></pre>
 <h3>Mode B — the big MoE across all five with experts in RAM</h3>
 <p>For Flash‑Next tick all five cards, Experts on CPU = the value the benchmark found (or start at 16 and raise until it loads), split layer, KV q8_0, flash attention on, micro‑batch 1024, slots 1–2, draft GGUF selected. AIOS keeps <code>--load-mode auto</code> (mmap) here on purpose: with experts streaming from RAM, reading the whole file in first would double the memory.</p>
 <pre><code>llama-server -m models\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf --jinja -c 32768 -fa on
   --cache-type-k q8_0 --cache-type-v q8_0 -b 2048 -ub 1024 -t 24 --host 0.0.0.0 --port 8081 --metrics
-  --cache-reuse 256 --defrag-thold 0.1 -ngl 999 --n-cpu-moe 20 -sm layer -mg 0 --parallel 1
+  --cache-reuse 256 -ngl 999 --n-cpu-moe 20 -sm layer -mg 0 --parallel 1
   -md models\Qwen3.8-Flash-Next-MTP-Q8_0.gguf -ngld 99 --spec-type draft-mtp --spec-draft-n-max 4</code></pre>
 <div class="callout">Sampling for the prompt suite and real use (Unsloth's card): thinking mode <code>--temp 1.0 --top-p 0.95 --top-k 20</code> (add <code>--presence-penalty 1.5</code> for 3.6 general use); precise coding <code>--temp 0.6</code>; instruct mode <code>--temp 0.7 --top-p 0.8 --top-k 20 --presence-penalty 1.5</code>. Put them in Extra flags.</div>
 <h3>Reaching the model from other machines and agents</h3>
@@ -287,7 +287,7 @@ llama-bench.exe -m ..\models\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf -
 <tr><td><code>--n-cpu-moe N</code> / <code>-ncmoe</code></td><td>args</td><td>Expert tensors of the first N layers stay in system RAM (MoE only).</td></tr>
 <tr><td><code>-md … -ngld 99 --spec-type draft-mtp</code></td><td>args</td><td>Separate MTP draft GGUF on the GPU; the benchmark also tries <code>draft</code> in case this build names it so.</td></tr>
 <tr><td><code>--spec-type ngram-simple</code></td><td>args</td><td>Draft‑free lookup decoding; helps repetitive code/agent output.</td></tr>
-<tr><td><code>--cache-reuse 256 --defrag-thold 0.1</code></td><td>args</td><td>MoE serving defaults in AIOS: reuse prompt prefixes across slots, keep the KV compact.</td></tr>
+<tr><td><code>--cache-reuse 256</code></td><td>args</td><td>MoE serving default in AIOS: reuse prompt prefixes across slots. Where the llama.cpp build still has <code>--defrag-thold</code>, AIOS 1.0.1 adds <code>--defrag-thold 0.1</code> as well; newer builds removed that flag.</td></tr>
 <tr><td><code>-fa on</code></td><td>args</td><td>Flash attention; required for a quantized V cache. Always on for CUDA here.</td></tr>
 <tr><td><code>--list-devices</code></td><td>args</td><td>Prints what this build can see; first thing to run when a card is "missing".</td></tr>
 </table></div>
